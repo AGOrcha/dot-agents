@@ -17,6 +17,10 @@
 #   6. reachable, Windows gap — same wiring but the Windows profile does NOT cover
 #      the *_windows.go file, so the merged profile FAILS: the Windows run really
 #      flows into the gate (not a rubber stamp).
+#   7. reachable, FAILING remote test — a non-zero remote run fails the gate.
+#   8/9. reachable, EMPTY / non-profile Windows output — a box that answered but
+#      ran no Windows test fails the gate instead of passing on the local profile
+#      alone (the "silently local-only" class).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 gate="$here/gate-cross.sh"
@@ -59,8 +63,18 @@ cp "$tmp/local.out" "$tmp/win-bad.out"
 # $WINPROF. Fake sync/probe are plain shell builtins injected per case.
 cat > "$tmp/fakessh.sh" <<'EOF'
 #!/usr/bin/env bash
+# WINFAIL simulates a failing remote `go test` (non-zero, nothing on stdout).
+if [[ -n "${WINFAIL:-}" ]]; then
+  echo "FAIL github.com/o/repo/internal/foo" >&2
+  exit 1
+fi
 cat "$WINPROF"
 EOF
+
+# Windows outputs that must be rejected even though ssh exited 0: nothing at all,
+# and a non-profile blob (e.g. a login shell that echoed something else).
+: > "$tmp/win-empty.out"
+printf 'bash: go: command not found\n' > "$tmp/win-garbage.out"
 
 # ---------------------------------------------------------------------------
 echo "== case 1: covmerge credits a Windows-only file (union) =="
@@ -127,5 +141,41 @@ GATE_CROSS_PKGS="$FIXTURE_PKG" \
   bash "$gate" >/dev/null 2>&1; rc6=$?
 set -e
 chk "$rc6" "1" "an uncovered Windows-only file fails the merged gate"
+
+run_reachable() { # run_reachable <windows-profile-fixture> — full run, mock seams
+  GATE_CROSS_PKGS="$FIXTURE_PKG" \
+    PROBE_CMD="true" SYNC_CMD="true" \
+    SSH_CMD="bash $tmp/fakessh.sh" WINPROF="$1" WINFAIL="${WINFAIL:-}" \
+    GATE_CROSS_LOCAL_PROFILE="$tmp/local.out" \
+    COVERAGE_EXCEPTIONS="$tmp/exc.txt" \
+    bash "$gate" 2>&1
+}
+
+echo "== case 7: a FAILING remote test fails the gate =="
+set +e
+out7="$(WINFAIL=1 run_reachable "$tmp/win-good.out")"; rc7=$?
+set -e
+chk "$rc7" "1" "non-zero remote go test fails gate-cross"
+grep -q "BLOCKED" <<<"$out7" \
+  && echo "ok: remote test failure is reported as BLOCKED" \
+  || { echo "FAIL: remote test failure not reported"; fail=1; }
+
+echo "== case 8: EMPTY Windows profile fails the gate (no Windows tests ran) =="
+set +e
+out8="$(run_reachable "$tmp/win-empty.out")"; rc8=$?
+set -e
+chk "$rc8" "1" "an empty Windows profile is a hard failure"
+grep -q "no Windows tests ran" <<<"$out8" \
+  && echo "ok: empty Windows profile names the real problem" \
+  || { echo "FAIL: empty Windows profile message missing"; fail=1; }
+
+echo "== case 9: non-profile Windows output fails the gate =="
+set +e
+out9="$(run_reachable "$tmp/win-garbage.out")"; rc9=$?
+set -e
+chk "$rc9" "1" "Windows output that is not a coverage profile is a hard failure"
+grep -q "not a Go coverage profile" <<<"$out9" \
+  && echo "ok: non-profile Windows output is rejected by shape" \
+  || { echo "FAIL: non-profile Windows output not rejected"; fail=1; }
 
 [[ $fail -eq 0 ]] && echo "gate-cross.test: PASS" || { echo "gate-cross.test: FAIL"; exit 1; }
