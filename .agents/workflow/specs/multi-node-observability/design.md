@@ -115,8 +115,9 @@ Mirrors are one-way copies with independent delivery, so a failing mirror delays
 
 Each mirror has a content level:
 
-- **Metrics:** opaque IDs, times, scores, signal values, token counts, change sizes, harness, and
-  model. Project, plan, and task names are replaced with opaque IDs.
+- **Metrics:** opaque IDs, times, scores, signal values, token counts, change sizes, harness, model,
+  and fixed-list outcomes such as pass, fail, accept, and reject. Project, plan, and task names are
+  replaced with opaque IDs.
 - **Full:** everything, including summaries, reviewer notes, names, and commit references.
 
 The metrics level is an allowlist. A field added later counts as full until it is classified.
@@ -196,6 +197,36 @@ project may opt back in unless its org forbids it.
 Records already committed stay in history. They are shared already, and rewriting history to remove
 them is not worth the disruption. They are imported as legacy events (see requirement 12).
 
+### D16 — The task is the main unit; iterations are its attempts *(maintainer-confirmed)*
+
+An iteration shows what an agent did. Whether the work succeeded is recorded against the task: its
+checks, reviews, handoffs, and pull request. The dashboard therefore leads with tasks and shows
+iterations as the attempts within them. Its central question is which kinds of task, model, and
+process version produce work that is accepted the first time, and at what cost.
+
+A task gets a unique ID when it is created. Its name is a label, so renaming it keeps its history.
+Work with no task is still recorded and shown as unassigned.
+
+*Rejected:* the iteration as the main unit (hides rework across attempts); the session as the main
+unit (often missing, and one session can cover several tasks).
+
+### D17 — The log carries outcomes as well as iterations *(maintainer-confirmed)*
+
+The first version adds four sources, each as events linked to a task and, where known, an iteration:
+
+| Source | What it answers |
+|---|---|
+| Verification results | Which checks fail, and how often |
+| Review decisions | Which gates reject work, and why |
+| Delegation, merge-back, and closeout | Cycle time, rework, and acceptance |
+| Pull request and CI events | Whether independent checks agree with the agent's own claims |
+
+Outcomes are shown beside the score and do not change it. Using one as a scoring signal requires a
+new rubric version.
+
+Raw transcripts, prompts, diffs, and tool output stay on the node that produced them. Events carry
+only a reference and the numbers derived from them.
+
 ## Requirements
 
 1. Two nodes that open the same plan, task, and iteration number while offline both appear in full
@@ -223,6 +254,11 @@ them is not worth the disruption. They are imported as legacy events (see requir
     are ambiguous they stay ambiguous; the import does not guess.
 13. During the transition, a backend accepts both the current and the new event format, and a client
     sends only what its backend supports.
+14. Several nodes reporting the same pull request or CI event produce one event, because its ID is
+    derived from the external system's own identifiers.
+15. A task's view includes every attempt from every node, including rejected and abandoned ones, and
+    token totals per accepted task include all of them.
+16. A missing outcome is shown as unknown. It is never counted as a pass or a failure.
 
 ## What policy cannot prevent
 
@@ -247,6 +283,9 @@ kept in the repository or its shared state ref remain readable by anyone with ac
 6. What is the minimum number of runs before a before/after comparison may be shown as meaningful?
 7. How precise should the process fingerprint be? One value for everything is simple but changes
    often; one per component allows finer comparison but needs more storage and explanation.
+8. How is a pull request linked to its tasks when one covers several, or when it was opened outside
+   the workflow?
+9. What counts as accepted the first time: no rejected review, no failed CI run, or both?
 
 ## Done Criteria
 
@@ -270,10 +309,14 @@ kept in the repository or its shared state ref remain readable by anyone with ac
 9. A benchmark shows that the time to process one event does not grow with the number of sessions
    already in the project.
 10. A contract test shows that no API parameter or response orders people by score.
+11. An automated test runs one task through a rejected attempt on one node and an accepted attempt on
+    another, renames the task midway, and shows a single task with two attempts, one rework, and the
+    combined token total.
+12. An automated test has two nodes report the same CI result and shows one event stored.
 
 ## Rollout constraints
 
-- Iteration IDs, node IDs, and the process fingerprint must be recorded before the rest is built.
+- Iteration IDs, task IDs, node IDs, and the process fingerprint must be recorded before the rest is built.
   They cannot be added reliably to events already created.
 - Origin-bound credentials must be in place before any deployment accepts more than one project.
 - Policy enforcement must be in place before mirrors can be configured.
@@ -282,6 +325,11 @@ kept in the repository or its shared state ref remain readable by anyone with ac
 
 - Syncing one user's nodes through git without a backend. It needs a second delivery path, and a
   backend is the recommended setup for several nodes.
+- What happens after merge: reverts, follow-up fixes, and reopened tasks. This is the next source to
+  add, because a run can score well and still ship a defect.
+- Human corrections, takeovers, and waiting time; a fixed list of failure reasons; and monetary cost.
+- Fold-backs and lessons as events, linked to the runs that prompted them. Until then, findings (D13)
+  hold that link.
 - Storing raw transcripts in the backend, and rescoring there.
 - Dashboards that combine data from more than one org.
 - Alerts and thresholds.
@@ -306,6 +354,7 @@ The current contracts apply until their replacements ship.
   dashboard is composed and exposed; unchanged by this spec.
 - [session-handoff-journal](../session-handoff-journal/design.md): the existing append-only local log
   whose durability approach D3 follows. It serves a different purpose and stays separate.
-- [unified-event-contract](../unified-event-contract/design.md): the shared event envelope.
+- [unified-event-contract](../unified-event-contract/design.md): the shared event envelope, and the
+  pull request and CI events used by D17.
 - [work-tracking-storage-abstraction](../work-tracking-storage-abstraction/design.md): the same move
   away from the working tree, for plan and task state.
