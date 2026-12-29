@@ -9,10 +9,11 @@ max_retries = 3
 retry_wait_time = 2
 timeout = 20
 
-# 2xx = ok; 429 = rate-limited (github.com throttles anonymous CI) — treat as OK
-# so a throttled external host can never fail the internal-link gate. A genuine
-# 404 (e.g. a docs link that lost its `docs/` prefix) still fails the check.
-accept = ["200..=299", "429"]
+# 2xx = ok; 429 = rate-limited and 503 = temporarily unavailable (github.com
+# throttles anonymous CI with both) — treat as OK so a throttled external host
+# can never fail the internal-link gate. A genuine 404 (e.g. a docs link that
+# lost its `docs/` prefix) still fails the check.
+accept = ["200..=299", "429", "503"]
 
 # Hosts/paths that cannot be resolved from CI.
 exclude = [
@@ -36,6 +37,12 @@ exclude = [
   # 200 from a normal client for every UA, verified. Same "cannot be resolved from
   # CI" class as the hosts above; the links are right, so exclude rather than rewrite.
   "^https://code\\.claude\\.com/docs/",
+  # Cursor marketplace: the page is live (308 -> 200 over both HTTP/1.1 and
+  # HTTP/2 from a normal client, verified with curl), but lychee's client fails
+  # it with "HTTP/2 protocol error. Server may not support HTTP/2 properly" on
+  # every CI run. Same "cannot be resolved from CI" class as the hosts above;
+  # the link is correct, so exclude this one URL rather than rewrite it.
+  "^https://cursor\\.com/marketplace/?$",
 ]
 
 # mailto: links are not checked (include_mail defaults to false; left explicit).
