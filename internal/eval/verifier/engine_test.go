@@ -68,7 +68,7 @@ func minimalSpec() *eval.TaskSpec {
 // fakeRunCmd returns a runCmd seam that returns the given values on every
 // call, after a configurable delay.
 func fakeRunCmd(stdout, stderr string, code int, dur time.Duration, err error) func(context.Context, string, []string, []string) (string, string, int, time.Duration, error) {
-	return func(_ context.Context, _ string, _ []string, _ []string) (string, string, int, time.Duration, error) {
+	return func(_ context.Context, _ string, _, _ []string) (string, string, int, time.Duration, error) {
 		return stdout, stderr, code, dur, err
 	}
 }
@@ -182,7 +182,7 @@ func TestVerify_TestExecError(t *testing.T) {
 func TestVerify_BuildPassTestPass(t *testing.T) {
 	calls := 0
 	b := newEngine()
-	b.runCmd = func(_ context.Context, _ string, _ []string, cmd []string) (string, string, int, time.Duration, error) {
+	b.runCmd = func(_ context.Context, _ string, _, cmd []string) (string, string, int, time.Duration, error) {
 		calls++
 		return fmt.Sprintf("step%d\n", calls), "", 0, time.Millisecond, nil
 	}
@@ -213,7 +213,7 @@ func TestVerify_BuildPassTestPass(t *testing.T) {
 func TestVerify_BuildFailShortCircuits(t *testing.T) {
 	calls := 0
 	b := newEngine()
-	b.runCmd = func(_ context.Context, _ string, _ []string, _ []string) (string, string, int, time.Duration, error) {
+	b.runCmd = func(_ context.Context, _ string, _, _ []string) (string, string, int, time.Duration, error) {
 		calls++
 		return "", "build error\n", 2, time.Millisecond, nil
 	}
@@ -331,7 +331,7 @@ func TestVerify_TimeoutZeroNoDeadline(t *testing.T) {
 	cancel() // already cancelled
 
 	b := newEngine()
-	b.runCmd = func(ctx context.Context, _ string, _ []string, _ []string) (string, string, int, time.Duration, error) {
+	b.runCmd = func(ctx context.Context, _ string, _, _ []string) (string, string, int, time.Duration, error) {
 		// The context was pre-cancelled; runCmd must propagate the error.
 		if err := ctx.Err(); err != nil {
 			return "", "", 0, 0, err
@@ -511,7 +511,7 @@ func TestVerify_DurationAccumulates(t *testing.T) {
 func TestVerify_StderrAccumulates(t *testing.T) {
 	calls := 0
 	b := newEngine()
-	b.runCmd = func(_ context.Context, _ string, _ []string, _ []string) (string, string, int, time.Duration, error) {
+	b.runCmd = func(_ context.Context, _ string, _, _ []string) (string, string, int, time.Duration, error) {
 		calls++
 		return "", fmt.Sprintf("warn%d\n", calls), 0, time.Millisecond, nil
 	}
@@ -535,7 +535,7 @@ func TestVerify_StderrAccumulates(t *testing.T) {
 func TestVerify_EmptyWorkdir(t *testing.T) {
 	cmdCalled := false
 	b := newEngine()
-	b.runCmd = func(_ context.Context, _ string, _ []string, _ []string) (string, string, int, time.Duration, error) {
+	b.runCmd = func(_ context.Context, _ string, _, _ []string) (string, string, int, time.Duration, error) {
 		cmdCalled = true
 		return "", "", 0, 0, nil
 	}
@@ -563,7 +563,7 @@ func TestVerify_CommandRunsInWorkdir(t *testing.T) {
 	want := t.TempDir()
 	var got string
 	b := newEngine()
-	b.runCmd = func(_ context.Context, workdir string, _ []string, _ []string) (string, string, int, time.Duration, error) {
+	b.runCmd = func(_ context.Context, workdir string, _, _ []string) (string, string, int, time.Duration, error) {
 		got = workdir
 		return "ok\n", "", 0, time.Millisecond, nil
 	}
@@ -589,7 +589,7 @@ func TestVerify_CommandRunsInWorkdir(t *testing.T) {
 func TestVerify_NegativeTimeout(t *testing.T) {
 	cmdCalled := false
 	b := newEngine()
-	b.runCmd = func(_ context.Context, _ string, _ []string, _ []string) (string, string, int, time.Duration, error) {
+	b.runCmd = func(_ context.Context, _ string, _, _ []string) (string, string, int, time.Duration, error) {
 		cmdCalled = true
 		return "", "", 0, 0, nil
 	}

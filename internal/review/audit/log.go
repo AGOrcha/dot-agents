@@ -135,11 +135,11 @@ func Open(path string) *Log {
 func (l *Log) Path() string { return l.path }
 
 // WithSizeCap returns a copy of the log whose size-based rotation threshold is
-// cap bytes. A non-positive cap disables size-based rotation (yearly rotation
-// still applies). It is used to exercise size rotation in tests and to let an
-// operator tune the cap.
-func (l *Log) WithSizeCap(cap int64) *Log {
-	return &Log{path: l.path, sizeCap: cap}
+// limit bytes. A non-positive limit disables size-based rotation (yearly
+// rotation still applies). It is used to exercise size rotation in tests and to
+// let an operator tune the cap.
+func (l *Log) WithSizeCap(limit int64) *Log {
+	return &Log{path: l.path, sizeCap: limit}
 }
 
 // Records reads and parses every record in the active log file, in file order.

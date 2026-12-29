@@ -157,7 +157,7 @@ func resolveHookSpecInScope(agentsHome string, buckets []string, scope string, n
 // "this candidate doesn't exist" and silently skipped, since that is exactly
 // the swallow that let a source-read error masquerade as "nothing to render"
 // upstream in emitPreferredHookFile.
-func resolveHookSpecInScopes(agentsHome string, buckets []string, scopes []string, names ...string) (*HookSpec, error) {
+func resolveHookSpecInScopes(agentsHome string, buckets, scopes []string, names ...string) (*HookSpec, error) {
 	for _, scope := range scopes {
 		for _, bucket := range buckets {
 			for _, name := range names {

@@ -423,10 +423,10 @@ func ensureJSONEOF(decoder *json.Decoder) error {
 }
 
 func apiURL(endpoint *url.URL, route string) string {
-	copy := *endpoint
-	copy.Path = strings.TrimRight(copy.Path, "/") + route
-	copy.RawPath = ""
-	return copy.String()
+	target := *endpoint
+	target.Path = strings.TrimRight(target.Path, "/") + route
+	target.RawPath = ""
+	return target.String()
 }
 
 func applyHeaders(req *http.Request, headers http.Header) {

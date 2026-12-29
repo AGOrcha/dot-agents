@@ -98,18 +98,14 @@ jobs:
           #    For jsign/quill/cosign, require BOTH a *_VERSION and a *_SHA256 env
           #    var so the fetched bytes are pinned and verified.
           for tool in JSIGN QUILL; do
-            if grep -Eqi "${tool}_VERSION" "${WF}"; then
-              if ! grep -Eqi "${tool}_SHA256" "${WF}"; then
-                flag "${tool} is version-pinned but has no ${tool}_SHA256 checksum; pin version + sha256 together."
-              fi
+            if grep -Eqi "${tool}_VERSION" "${WF}" && ! grep -Eqi "${tool}_SHA256" "${WF}"; then
+              flag "${tool} is version-pinned but has no ${tool}_SHA256 checksum; pin version + sha256 together."
             fi
           done
 
           # A signing tool pulled by curl must be checksum-verified (sha256sum -c).
-          if grep -Eqi 'curl[^\n]*(jsign|quill)' "${WF}"; then
-            if ! grep -Eq 'sha256sum[[:space:]]+-c' "${WF}"; then
-              flag "a signing tool is fetched via curl but no 'sha256sum -c' verification is present."
-            fi
+          if grep -Eqi 'curl[^\n]*(jsign|quill)' "${WF}" && ! grep -Eq 'sha256sum[[:space:]]+-c' "${WF}"; then
+            flag "a signing tool is fetched via curl but no 'sha256sum -c' verification is present."
           fi
 
           if [ "${fail}" -ne 0 ]; then

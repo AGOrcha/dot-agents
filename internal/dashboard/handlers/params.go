@@ -32,15 +32,15 @@ func (e *paramError) Error() string {
 	return fmt.Sprintf("invalid %q: must be %s", e.name, e.want)
 }
 
-// intParam parses an optional integer query param, enforcing [min, max];
+// intParam parses an optional integer query param, enforcing [lo, hi];
 // want is the human-readable constraint for the error message.
-func intParam(q url.Values, name string, def, min, max int, want string) (int, error) {
+func intParam(q url.Values, name string, def, lo, hi int, want string) (int, error) {
 	raw := q.Get(name)
 	if raw == "" {
 		return def, nil
 	}
 	v, err := strconv.Atoi(raw)
-	if err != nil || v < min || v > max {
+	if err != nil || v < lo || v > hi {
 		return 0, &paramError{name: name, want: want}
 	}
 	return v, nil

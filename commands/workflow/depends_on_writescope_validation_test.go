@@ -81,7 +81,7 @@ func TestValidateDependsOnRefs(t *testing.T) {
 
 // assertDependsOnRefsError fails t unless err is non-nil and its message
 // contains every substring in wantSubs.
-func assertDependsOnRefsError(t *testing.T, err error, warnings []string, wantSubs []string) {
+func assertDependsOnRefsError(t *testing.T, err error, warnings, wantSubs []string) {
 	t.Helper()
 	if err == nil {
 		t.Fatalf("expected error, got nil (warnings=%v)", warnings)
