@@ -304,7 +304,7 @@ drain idempotently, so a publish failure never changes a local command's result.
 |---------|-------------|
 | `observability status` | Report the configured endpoint's reachability + authentication (resolves the credential-ref; refuses a non-HTTPS endpoint before resolving) |
 | `observability sync` | Drain the observability outbox to the endpoint (server dedupes); `--full` replays local `.agents/history/` to rebuild the remote read model |
-| `observability login --from-env` | Store the service-token credential (`CF_OBS_CLIENT_ID` / `CF_OBS_CLIENT_SECRET`) in the credential store |
+| `observability login --from-env` | Store the service-token credential (`CF_OBS_CLIENT_ID` / `CF_OBS_CLIENT_SECRET`) in the credential store, bound to the configured endpoint's origin; it is never sent to any other origin |
 
 Publishing is wired best-effort into `workflow checkpoint` / `verify record`. See
 [cf-access-bootstrap.md](cf-access-bootstrap.md) for the Cloudflare Access apps and
