@@ -145,10 +145,10 @@ func assertRecomputeFieldsFilled(t *testing.T, it Iteration, wantTurns int) {
 	if len(it.Integrity) == 0 {
 		t.Error("integrity observations must be populated (verifier row has an observed side)")
 	}
-	comparable := 0
+	comparableRows := 0
 	for _, row := range it.Integrity {
 		if row.Comparable {
-			comparable++
+			comparableRows++
 			if row.Delta == nil {
 				t.Errorf("comparable row %q must carry a delta", row.Signal)
 			}
@@ -156,8 +156,8 @@ func assertRecomputeFieldsFilled(t *testing.T, it Iteration, wantTurns int) {
 			t.Errorf("non-comparable row %q must have a null delta", row.Signal)
 		}
 	}
-	if it.IntegrityObservationCount != comparable {
-		t.Errorf("integrity_observation_count = %d, want comparable rows = %d", it.IntegrityObservationCount, comparable)
+	if it.IntegrityObservationCount != comparableRows {
+		t.Errorf("integrity_observation_count = %d, want comparable rows = %d", it.IntegrityObservationCount, comparableRows)
 	}
 	if it.TranscriptTurnCount == nil || *it.TranscriptTurnCount != wantTurns {
 		t.Errorf("transcript_turn_count = %v, want %d (session_tokens.message_count)", it.TranscriptTurnCount, wantTurns)

@@ -448,8 +448,8 @@ enabled_on:
 // direction when either file's mtime cannot be read.
 func TestHookManifestIsNewer_UnreadableSourceNotDetermined(t *testing.T) {
 	agentsHome := hooksPruneFixture(t)
-	real := writePruneBundle(t, agentsHome, "global", "isp-gate", ispGateManifest("isp-gate"), nil)
-	realSpec := HookSpec{Scope: "global", Name: "isp-gate", SourcePath: filepath.Join(real, "HOOK.yaml")}
+	bundleDir := writePruneBundle(t, agentsHome, "global", "isp-gate", ispGateManifest("isp-gate"), nil)
+	realSpec := HookSpec{Scope: "global", Name: "isp-gate", SourcePath: filepath.Join(bundleDir, "HOOK.yaml")}
 	missingSpec := HookSpec{Scope: "global", Name: "ghost", SourcePath: filepath.Join(agentsHome, "hooks", "global", "ghost", "HOOK.yaml")}
 
 	if _, determined := hookManifestIsNewer(missingSpec, realSpec); determined {

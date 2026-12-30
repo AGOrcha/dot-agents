@@ -147,7 +147,7 @@ export function createSseObservabilityTransport(
         handlers: {
           onMessage(topic, value) {
             const event = parseDashboardEvent(value)
-            if (event === null || event.type !== topic) {
+            if (event?.type !== topic) {
               stream.reconnect()
               return
             }

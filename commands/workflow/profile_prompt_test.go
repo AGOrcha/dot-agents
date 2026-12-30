@@ -411,6 +411,48 @@ func promptSourceFixture(t *testing.T, pins ...promptPin) (string, string, map[s
 	return project, home, read.Units
 }
 
+// promptRefCase is one resolvePromptRef expectation: the resolved ref/scope/
+// source triple plus whether the entry must exist and carry a sync hint.
+type promptRefCase struct {
+	name       string
+	entry      config.PromptFileRef
+	wantRef    string
+	wantScope  string
+	wantSource string
+	wantExists bool
+	wantHint   bool
+}
+
+// assertPromptRefCase asserts a resolved entry against its expectation.
+func assertPromptRefCase(t *testing.T, e composedPromptEntry, tc promptRefCase) {
+	t.Helper()
+	if e.Ref != tc.wantRef {
+		t.Fatalf("ref = %q, want %q", e.Ref, tc.wantRef)
+	}
+	if e.Scope != tc.wantScope || e.Exists != tc.wantExists {
+		t.Fatalf("scope/exists = %q/%t, want %q/%t", e.Scope, e.Exists, tc.wantScope, tc.wantExists)
+	}
+	if e.Source != tc.wantSource {
+		t.Fatalf("source = %q, want %q", e.Source, tc.wantSource)
+	}
+	assertPromptRefHint(t, e, tc)
+}
+
+// assertPromptRefHint asserts the sync-hint and cache-path halves of a
+// resolved entry.
+func assertPromptRefHint(t *testing.T, e composedPromptEntry, tc promptRefCase) {
+	t.Helper()
+	if tc.wantHint && !strings.Contains(e.Hint, "da config sync") {
+		t.Fatalf("hint = %q, want a `da config sync` hint", e.Hint)
+	}
+	if !tc.wantHint && e.Hint != "" {
+		t.Fatalf("unexpected hint %q", e.Hint)
+	}
+	if tc.wantExists && !strings.Contains(e.Resolved, "cache") {
+		t.Fatalf("resolved = %q, want a path under the config cache", e.Resolved)
+	}
+}
+
 func TestResolvePromptRef_SourceQualified(t *testing.T) {
 	base := config.PromptUnitRef{SourceID: "team", Path: "verifiers/verifier.base.md"}
 	tsLint := config.PromptUnitRef{SourceID: "team", Path: "verifiers/ts-lint.md"}
@@ -427,15 +469,7 @@ func TestResolvePromptRef_SourceQualified(t *testing.T) {
 		units:       units,
 	}
 
-	cases := []struct {
-		name       string
-		entry      config.PromptFileRef
-		wantRef    string
-		wantScope  string
-		wantSource string
-		wantExists bool
-		wantHint   bool
-	}{
+	cases := []promptRefCase{
 		{
 			name:       "typed object resolves from the cache",
 			entry:      config.PromptFileRef{Source: "team", Path: "verifiers/verifier.base.md"},
@@ -479,25 +513,7 @@ func TestResolvePromptRef_SourceQualified(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e := resolvePromptRef(env, tc.entry)
-			if e.Ref != tc.wantRef {
-				t.Fatalf("ref = %q, want %q", e.Ref, tc.wantRef)
-			}
-			if e.Scope != tc.wantScope || e.Exists != tc.wantExists {
-				t.Fatalf("scope/exists = %q/%t, want %q/%t", e.Scope, e.Exists, tc.wantScope, tc.wantExists)
-			}
-			if e.Source != tc.wantSource {
-				t.Fatalf("source = %q, want %q", e.Source, tc.wantSource)
-			}
-			if tc.wantHint && !strings.Contains(e.Hint, "da config sync") {
-				t.Fatalf("hint = %q, want a `da config sync` hint", e.Hint)
-			}
-			if !tc.wantHint && e.Hint != "" {
-				t.Fatalf("unexpected hint %q", e.Hint)
-			}
-			if tc.wantExists && !strings.Contains(e.Resolved, "cache") {
-				t.Fatalf("resolved = %q, want a path under the config cache", e.Resolved)
-			}
+			assertPromptRefCase(t, resolvePromptRef(env, tc.entry), tc)
 		})
 	}
 }

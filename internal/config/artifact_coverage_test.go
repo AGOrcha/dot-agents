@@ -657,14 +657,14 @@ func TestArtCovReadCommittedBlobFile(t *testing.T) {
 	// Header/content desync: a blob whose recorded size disagrees with the
 	// bytes its reader yields must fail. With a generous cap the size-mismatch
 	// guard fires; with a tight cap the content-over-cap guard fires first.
-	if fDesync, real := artCovDesyncedBlobFile(t, st, 5, 40); fDesync != nil {
+	if fDesync, actual := artCovDesyncedBlobFile(t, st, 5, 40); fDesync != nil {
 		if _, err := readCommittedBlobFile("desync", fDesync, BundleLimits{MaxFileBytes: 1 << 20}); err == nil {
-			t.Fatalf("expected a size-mismatch rejection (recorded=%d real=%d)", fDesync.Size, real)
+			t.Fatalf("expected a size-mismatch rejection (recorded=%d real=%d)", fDesync.Size, actual)
 		}
 	}
-	if fCap, real := artCovDesyncedBlobFile(t, st, 5, 40); fCap != nil {
+	if fCap, actual := artCovDesyncedBlobFile(t, st, 5, 40); fCap != nil {
 		if _, err := readCommittedBlobFile("desync", fCap, BundleLimits{MaxFileBytes: 10}); err == nil {
-			t.Fatalf("expected a content-over-cap rejection (recorded=%d real=%d cap=10)", fCap.Size, real)
+			t.Fatalf("expected a content-over-cap rejection (recorded=%d real=%d cap=10)", fCap.Size, actual)
 		}
 	}
 }
