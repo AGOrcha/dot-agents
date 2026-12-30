@@ -1,7 +1,7 @@
 # Multi-node, team, and org observability
 
 **Spec ID**: multi-node-observability
-**KG Briefing**: none generated. Grounded in a maintainer design discussion (2026-12-29) and a
+**KG Briefing**: none generated. Grounded in a maintainer design discussion (2026-12-29 and 30) and a
 read of the shipped dashboard, ingest, and config-authority contracts.
 **Status**: draft. Decisions marked *(maintainer-confirmed)* were agreed in that discussion; the
 rest are proposed and open to review.
@@ -41,14 +41,26 @@ Each assumption fails once a second node, a teammate, or a CI runner contributes
 
 ## Decisions
 
-### D1 — Iterations are identified by ID; the number is a label
+### D1 — Iterations are identified by ID; the number is retired *(maintainer-confirmed)*
 
-Every iteration gets a globally unique ID when it is opened. The number stays for people to read
-and may repeat. Every node has a random, persistent node ID that is not derived from its hostname.
-Lookups, scores, labels, and links use the iteration ID.
+Every iteration gets a globally unique ID when it is opened. Lookups, scores, labels, links, and
+exported files use it. Every node has a random, persistent node ID that is not derived from its
+hostname.
 
-*Rejected:* a central number allocator (needs a network and a single authority); numbering per node
-(two parts to an identity that people will still shorten to the number).
+New iterations get no number. People see the task, the time, and a short form of the ID. Within a
+task, attempts are shown in order ("attempt 2 of 3"). That position is worked out when displayed and
+never stored, because an attempt arriving late from another node can change it.
+
+Anything that used the number for order uses the events instead. In particular, an iteration's token
+count starts from the previous checkpoint in the same session, not from the previous number, which
+may belong to another session.
+
+Imported records keep their old number as a searchable attribute. An old link by number opens the
+iteration when the number is unambiguous, and lists the candidates when it is not.
+
+*Rejected:* keeping the number as a label (it repeats across nodes, so people would still quote an
+ambiguous reference); a central number allocator (needs a network and a single authority); numbering
+per node (two parts to an identity that people will still shorten to the number).
 
 ### D2 — Telemetry is an append-only event log per node
 
@@ -227,10 +239,40 @@ new rubric version.
 Raw transcripts, prompts, diffs, and tool output stay on the node that produced them. Events carry
 only a reference and the numbers derived from them.
 
+### D18 — Retention is configurable *(maintainer-confirmed; details proposed)*
+
+Retention is set separately for each kind of data:
+
+| Kind | Contents |
+|---|---|
+| Full content | Summaries, reviewer notes, names, and commit references |
+| Metrics | The fields in the metrics level (D7) |
+| Totals | Per-period totals that identify no run or person |
+
+Each kind is kept for a set time or indefinitely. When full content expires, the run stays in trends
+with its metrics only. When metrics expire, only totals remain.
+
+An org sets the shortest and longest allowed time for each kind. Teams and projects choose within
+that range. A user with no org sets their own. **With no policy, nothing is deleted**, and a new or
+shorter policy shows what it would remove before it takes effect.
+
+Runs referenced by an open finding are kept until the finding is closed, but never past the org's
+longest allowed time.
+
+A node may have a shorter policy for its own log. It never removes an event that its primary backend
+has not yet acknowledged.
+
+Expiry removes an event's content but keeps its ID and a record that it expired. This is the one
+exception to events being permanent (D2). Without that record, a node still holding the original
+would send it again.
+
+*Rejected:* one duration for everything (it forces a choice between losing trends and keeping
+sensitive text); deleting whole events (a later sync would restore them).
+
 ## Requirements
 
-1. Two nodes that open the same plan, task, and iteration number while offline both appear in full
-   after syncing.
+1. Two nodes that each open an iteration for the same plan and task while offline both appear in
+   full after syncing.
 2. Delivering events twice, late, or out of order gives the same result as delivering them once in
    order.
 3. Archiving a plan changes no iteration's visibility, score, labels, or links.
@@ -259,6 +301,9 @@ only a reference and the numbers derived from them.
 15. A task's view includes every attempt from every node, including rejected and abandoned ones, and
     token totals per accepted task include all of them.
 16. A missing outcome is shown as unknown. It is never counted as a pass or a failure.
+17. Expired content is not restored by a later sync, import, or projection rebuild.
+18. Expiry reaches the primary backend and every mirror. A mirror that has not confirmed it is
+    listed, because its copy may still exist.
 
 ## What policy cannot prevent
 
@@ -278,8 +323,8 @@ kept in the repository or its shared state ref remain readable by anyone with ac
    can identify a person.
 4. Which roles may see another person's individual runs by default, and is that access logged for the
    person concerned?
-5. What are the retention and deletion rules for stored events, including requests to remove one
-   person's data?
+5. How is a request to remove one person's data handled, and how soon must expired or removed content
+   also leave backups?
 6. What is the minimum number of runs before a before/after comparison may be shown as meaningful?
 7. How precise should the process fingerprint be? One value for everything is simple but changes
    often; one per component allows finer comparison but needs more storage and explanation.
@@ -289,9 +334,9 @@ kept in the repository or its shared state ref remain readable by anyone with ac
 
 ## Done Criteria
 
-1. An automated test has two nodes create the same plan, task, and number offline, then sync. The
-   backend returns two iterations with different IDs, and both nodes and the backend agree on the
-   selected scores.
+1. An automated test has two nodes each open an iteration for the same plan and task offline, then
+   sync. The backend returns two iterations with different IDs, and both nodes and the backend agree
+   on the selected scores and the attempt order.
 2. A property test applies the same events in shuffled order with duplicates and gets an identical
    projection every time.
 3. An automated test archives a plan and shows that the dashboard's run and iteration responses for
@@ -313,6 +358,10 @@ kept in the repository or its shared state ref remain readable by anyone with ac
     another, renames the task midway, and shows a single task with two attempts, one rework, and the
     combined token total.
 12. An automated test has two nodes report the same CI result and shows one event stored.
+13. An automated test expires full content, syncs again from a node that still holds the original, and
+    rebuilds the projection. The content does not return, and the run still appears in trends.
+14. An automated test interleaves two sessions and shows that each iteration's token count covers only
+    its own session.
 
 ## Rollout constraints
 
@@ -320,6 +369,9 @@ kept in the repository or its shared state ref remain readable by anyone with ac
   They cannot be added reliably to events already created.
 - Origin-bound credentials must be in place before any deployment accepts more than one project.
 - Policy enforcement must be in place before mirrors can be configured.
+- The dot-agents project uses its own backend from the start, beginning with the current contract, and
+  is the first project on each later stage *(maintainer-confirmed)*. Records sent under the current
+  contract are imported as legacy (requirement 12).
 
 ## Deferred
 
@@ -343,7 +395,7 @@ The current contracts apply until their replacements ship.
 | [obs-dashboard-cf-deploy](../obs-dashboard-cf-deploy/design.md) D1 | One project per deployment becomes a project registry (D5) |
 | [obs-dashboard-cf-deploy](../obs-dashboard-cf-deploy/design.md) D3 | Iteration key and version selection (D1, D11); full session rebuild on each event (requirement 10) |
 | [obs-dashboard-cf-deploy](../obs-dashboard-cf-deploy/design.md) D4 | The per-worktree outbox becomes a position in the log (D3); local files stop being the full record for teams (D4) |
-| [r2-observability-dashboard](../r2-observability-dashboard/design.md) D2.1, OQ1 | Reading iteration directories becomes a projection over the local log (D3); archived work is included |
+| [r2-observability-dashboard](../r2-observability-dashboard/design.md) D2.1, OQ1 | Reading iteration directories becomes a projection over the local log (D3); archived work is included; iterations are addressed by ID, not number (D1) |
 | [r5-review-labeling-access](../r5-review-labeling-access/design.md) D5.1 | Labels become events keyed by iteration ID (D1, D2) instead of sidecars keyed by number |
 
 ## Related
