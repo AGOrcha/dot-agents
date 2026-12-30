@@ -269,6 +269,32 @@ would send it again.
 *Rejected:* one duration for everything (it forces a choice between losing trends and keeping
 sensitive text); deleting whole events (a later sync would restore them).
 
+### D19 — The backend describes work items but does not own them *(proposed)*
+
+An iteration that names only a plan and task cannot be understood by a node or teammate who does not
+have those files. The log therefore also carries descriptions of the work itself:
+
+| Item | What is recorded |
+|---|---|
+| Plan and task | ID, title, status, dependencies, kind of work, and links to its spec or proposal |
+| Proposal and spec | ID, title, status, and a link to the document at a specific commit |
+
+This lets the dashboard follow work from a proposal through its spec, plan, and tasks to each
+attempt and its outcome. Document text stays in git.
+
+These are read-only copies. Plan and task state keeps its own authority, set by the project's
+work-tracking backend. Each copy records the revision it came from, and the newest revision in that
+authority wins, not the latest to arrive. The dashboard never writes task state, and nothing decides
+which work is eligible from these copies. The two stores stay in separate databases even when one
+deployment hosts both.
+
+A description belongs to a project and follows its route (D6). Proposals kept in a user's private
+config are not published. A published item that came from one says only that a private source exists.
+
+*Rejected:* making the observability backend the authority for tasks (task updates need conflict
+checks and leases, which an append-only event log does not provide); looking tasks up in git when
+displayed (fails for anyone without access to the repository, and for work since archived).
+
 ## Requirements
 
 1. Two nodes that each open an iteration for the same plan and task while offline both appear in
@@ -304,6 +330,9 @@ sensitive text); deleting whole events (a later sync would restore them).
 17. Expired content is not restored by a later sync, import, or projection rebuild.
 18. Expiry reaches the primary backend and every mirror. A mirror that has not confirmed it is
     listed, because its copy may still exist.
+19. An event whose task or plan has no description yet is accepted and shown as unresolved. It resolves
+    without being sent again once the description arrives.
+20. Archiving, renaming, or removing a plan does not make earlier work unresolved.
 
 ## What policy cannot prevent
 
@@ -362,6 +391,8 @@ kept in the repository or its shared state ref remain readable by anyone with ac
     rebuilds the projection. The content does not return, and the run still appears in trends.
 14. An automated test interleaves two sessions and shows that each iteration's token count covers only
     its own session.
+15. An automated test delivers an iteration before its task's description, then two task revisions in
+    reverse order. The iteration resolves, and the task shows the newer revision.
 
 ## Rollout constraints
 
@@ -409,4 +440,5 @@ The current contracts apply until their replacements ship.
 - [unified-event-contract](../unified-event-contract/design.md): the shared event envelope, and the
   pull request and CI events used by D17.
 - [work-tracking-storage-abstraction](../work-tracking-storage-abstraction/design.md): the same move
-  away from the working tree, for plan and task state.
+  away from the working tree, for plan and task state. It remains the authority for that state; D19
+  carries read-only copies.
