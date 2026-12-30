@@ -142,7 +142,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # macOS runs after merge in test-macos.yml. Hosted macOS runners are
+        # often unavailable, and one that never starts would skip the coverage
+        # gate and Sonar scan below.
+        os: [windows-latest, ubuntu-latest]
 
     steps:
       - name: Checkout
@@ -163,7 +166,7 @@ jobs:
       # TEST_PG_URL is set, lazyPostgresDSN connects to it directly and never
       # touches Docker/testcontainers (postgres_container_test.go:48). We
       # provision a native Postgres per-OS so coverage of postgres.go is
-      # uniform across the whole matrix — no Colima, no Docker-on-macOS.
+      # uniform across the whole matrix.
       # OpenPostgres self-creates its schema via CREATE TABLE IF NOT EXISTS,
       # so an empty reachable database is all each runner needs.
       - name: Start Postgres (Linux — Docker)
@@ -178,24 +181,6 @@ jobs:
             fi
             sleep 1
           done
-          echo "TEST_PG_URL=postgres://test:test@localhost:5432/graphstore?sslmode=disable" >> "$GITHUB_ENV"
-
-      - name: Start Postgres (macOS — Homebrew)
-        if: runner.os == 'macOS'
-        run: |
-          brew install postgresql@16
-          brew services start postgresql@16
-          pg_prefix="$(brew --prefix postgresql@16)"
-          export PATH="${pg_prefix}/bin:$PATH"
-          for _ in $(seq 1 30); do
-            if pg_isready -h localhost >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
-          done
-          createuser -s test 2>/dev/null || true
-          psql -d postgres -c "ALTER USER test WITH PASSWORD 'test';" 2>/dev/null || true
-          createdb -O test graphstore 2>/dev/null || true
           echo "TEST_PG_URL=postgres://test:test@localhost:5432/graphstore?sslmode=disable" >> "$GITHUB_ENV"
 
       - name: Start Postgres (Windows — preinstalled service)
@@ -227,7 +212,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y jq
 
-      # macOS and Windows GitHub-hosted images ship jq preinstalled; install
+      # The Windows GitHub-hosted image ships jq preinstalled; install
       # is only needed on Linux. The verify step below is the cross-OS guard.
       - name: Verify jq installed
         run: jq --version
