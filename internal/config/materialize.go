@@ -30,12 +30,14 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AGOrcha/dot-agents/internal/fsops"
@@ -178,6 +180,19 @@ func MaterializeToStore(agentsHome, family string, bundle Bundle) (storePath, di
 
 	expected := bundleContentDigest(bundle)
 
+	// Serialize the check → stage → publish sequence per store path. The path
+	// is digest-keyed, so two materializations contend only when they are
+	// producing byte-identical content; unrelated digests never block each
+	// other. Without this, concurrent materializers of the same digest each
+	// extracted a full staging tree and then raced in publish/verify/
+	// quarantine: one could rename the freshly published entry aside as
+	// "corrupt" while another was mid-walk verifying it, and the walk's
+	// not-exist error was reported as an integrity failure. Serialized, the
+	// first one publishes and the rest take the verified-hit path below
+	// without staging anything. Cross-process concurrency is still handled by
+	// the publish/verify path; this removes the in-process window.
+	defer lockStoreEntry(storePath)()
+
 	if verified, err := verifyOrQuarantineExisting(storePath, expected); err != nil {
 		return "", "", false, err
 	} else if verified {
@@ -228,8 +243,19 @@ func verifyOrQuarantineExisting(storePath, expected string) (verified bool, err 
 		return false, fmt.Errorf("materialize: stat store path %s: %w", storePath, statErr)
 	}
 	if fi.IsDir() {
-		if ok, _ := verifyStoreContent(storePath, expected); ok {
+		ok, verr := verifyStoreContent(storePath, expected)
+		if ok {
 			return true, nil
+		}
+		// The entry disappeared between the stat above and the content walk
+		// (another materializer published or quarantined it underneath us).
+		// That is not tamper evidence, and quarantining on it would rename
+		// aside whatever legitimately took its place, so report a clean miss
+		// and let the caller re-extract. Every other verification failure —
+		// a digest mismatch, a non-regular entry, an unreadable file — is
+		// still treated as corruption and quarantined.
+		if errors.Is(verr, fs.ErrNotExist) {
+			return false, nil
 		}
 	}
 	if qerr := quarantineStoreEntry(storePath); qerr != nil {
@@ -247,14 +273,33 @@ func verifyOrQuarantineExisting(storePath, expected string) (verified bool, err 
 func publishStagedEntry(staging, storePath, expected string) (hit bool, err error) {
 	if err := fsops.Rename(staging, storePath); err != nil {
 		if fi, statErr := os.Stat(storePath); statErr == nil && fi.IsDir() {
-			if ok, _ := verifyStoreContent(storePath, expected); ok {
+			ok, verr := verifyStoreContent(storePath, expected)
+			if ok {
 				return true, nil
+			}
+			if verr != nil {
+				return false, fmt.Errorf("materialize: verify concurrent store entry at %s: %w", storePath, verr)
 			}
 			return false, fmt.Errorf("materialize: concurrent store entry at %s failed integrity verification", storePath)
 		}
 		return false, fmt.Errorf("materialize: publish store path %s: %w", storePath, err)
 	}
 	return false, nil
+}
+
+// storeEntryLocks holds one mutex per content-addressed store path. Entries
+// are keyed by an immutable digest path and are a bare mutex each, so the map
+// is bounded by the number of distinct artifacts a process materializes and
+// never needs pruning.
+var storeEntryLocks sync.Map // storePath -> *sync.Mutex
+
+// lockStoreEntry takes the publication lock for storePath and returns the
+// release function, so callers can write `defer lockStoreEntry(p)()`.
+func lockStoreEntry(storePath string) func() {
+	mu, _ := storeEntryLocks.LoadOrStore(storePath, &sync.Mutex{})
+	m := mu.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
 }
 
 // makeStoreEntryReadOnly walks a published store entry and drops the write
