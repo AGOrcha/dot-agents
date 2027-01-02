@@ -46,24 +46,25 @@ func useLoginKeychain(t *testing.T, path string) {
 // last argument names the login keychain, where it runs named.
 func onlyNamed(otherwise, named string) string {
 	return `for last; do :; done
-if [ "$last" != /test/login.keychain-db ]; then ` + otherwise + `; fi
+if [ "$last" != ` + testLoginKeychain + ` ]; then ` + otherwise + `; fi
 ` + named
 }
 
+// testLoginKeychain is the login keychain path onlyNamed recognizes.
+const testLoginKeychain = "/test/login.keychain-db"
+
 func TestDarwinKeyring_LoginKeychainFallback(t *testing.T) {
-	const login = "/test/login.keychain-db"
+	const login = testLoginKeychain
 	tests := []struct {
 		name, script, path string
 		wantGet            string
 		wantGetErr         error
-		wantErrText        string
 		wantSetErr         bool
 	}{
 		{name: "session does not search the login keychain", script: onlyNamed("exit 44", "echo cafe"), path: login, wantGet: "\xca\xfe"},
 		{name: "session keychain wins", script: onlyNamed("echo cafe; exit 0", "echo beef"), path: login, wantGet: "\xca\xfe"},
 		{name: "absent from both", script: "exit 44", path: login, wantGetErr: ErrKeyNotFound, wantSetErr: true},
 		{name: "no login keychain", script: "exit 44", path: "", wantGetErr: ErrKeyNotFound, wantSetErr: true},
-		{name: "login keychain locked", script: onlyNamed("exit 44", "exit 36"), path: login, wantErrText: "security unlock-keychain", wantSetErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,20 +75,28 @@ func TestDarwinKeyring_LoginKeychainFallback(t *testing.T) {
 			if string(got) != tt.wantGet {
 				t.Errorf("Get = %x, want %x", got, tt.wantGet)
 			}
-			if tt.wantGetErr != nil && !errors.Is(err, tt.wantGetErr) {
+			if !errors.Is(err, tt.wantGetErr) {
 				t.Errorf("Get error = %v, want %v", err, tt.wantGetErr)
-			}
-			if tt.wantErrText != "" {
-				// A locked keychain must never look like a missing key: the store
-				// would treat that as a first run.
-				if err == nil || errors.Is(err, ErrKeyNotFound) || !strings.Contains(err.Error(), tt.wantErrText) {
-					t.Errorf("Get error = %v, want one containing %q", err, tt.wantErrText)
-				}
 			}
 			if err := (darwinKeyring{}).Set("svc", []byte{1}); (err != nil) != tt.wantSetErr {
 				t.Errorf("Set error = %v, want error %v", err, tt.wantSetErr)
 			}
 		})
+	}
+}
+
+// A locked keychain must never look like a missing key: the store would treat
+// that as a first run.
+func TestDarwinKeyring_LockedLoginKeychain(t *testing.T) {
+	useFakeSecurity(t, writeFakeSecurity(t, onlyNamed("exit 44", "exit 36")))
+	useLoginKeychain(t, testLoginKeychain)
+
+	_, err := darwinKeyring{}.Get("svc")
+	if err == nil || errors.Is(err, ErrKeyNotFound) || !strings.Contains(err.Error(), "security unlock-keychain") {
+		t.Errorf("Get error = %v, want a hard error that says how to unlock", err)
+	}
+	if err := (darwinKeyring{}).Set("svc", []byte{1}); err == nil {
+		t.Error("Set succeeded on a locked keychain")
 	}
 }
 
