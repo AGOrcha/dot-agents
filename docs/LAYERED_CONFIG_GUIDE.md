@@ -173,8 +173,8 @@ Merge is **per-field by category**, not a blunt whole-object replace:
 
 | Category | Behavior | Applies to |
 |---|---|---|
-| **scalar** | Last (highest) layer with a value wins. | most scalar fields |
-| **set-union** | Arrays merged as a deduped set. | `skills`, `agents`, `rules` |
+| **scalar** | Last (highest) layer with a value wins. | most scalar fields, including `settings` |
+| **set-union** | Arrays merged as a deduped set, **token-aware** (see below). | `skills`, `agents`, `rules`, `hooks`, `mcp` |
 | **map-merge** | Object maps merged by key, recursing into nested maps. | `features`, `kg`, `stage_profiles`, `execution_profile` |
 | **ordered-replace** | Array taken wholesale from the winning layer (order matters). | `sources`, `extends`, `packages`, verifier sequences |
 
@@ -183,6 +183,74 @@ So adding a skill in your repo-local manifest *adds* to the layered set (set-uni
 swaps the whole list (ordered-replace).
 
 `repo_id` is **protected**: an imported layer can never set or change it.
+
+### Token-aware set-union: the selection algorithm
+
+All **five** set-kinds — `skills`, `agents`, `rules`, `hooks`, `mcp` — merge by this one rule.
+`settings` is deliberately not one of them: it stays a plain boolean scalar, because there is no
+per-name settings vocabulary to select over.
+
+Each list selects over **names**:
+
+| Kind | A name is… |
+|---|---|
+| `skills` / `agents` | the skill / agent name |
+| `rules` | the canonical rule file **stem** under `~/.agents/rules/<scope>/` (basename minus `.mdc`/`.md`/`.txt`) |
+| `hooks` | a hook **bundle** name under `~/.agents/hooks/<scope>/` — *not* a Claude-Code hook event name |
+| `mcp` | an MCP **server** name — a key inside the `servers` / `mcpServers` object |
+
+Alongside plain names, a list may carry two token forms:
+
+- **`!name`** — exclude that specific name.
+- **`!*`** — mask: clear everything accumulated so far from lower-precedence scopes.
+
+**Evaluation order.** Scopes are processed in the value-precedence order above, lowest to highest,
+carrying forward one accumulated set. At each scope, in order:
+
+1. If that scope's own list contains `!*`, clear the accumulated set.
+2. Add every plain name that scope declares.
+3. Remove every `!name` that scope declares.
+
+Because step 3 runs after every lower scope's step 2, a higher scope's `!name` always wins over a
+lower scope's inclusion — and a higher scope can always **re-include** a name a lower scope
+excluded, simply by listing it plainly in its own step 2. `!*` followed by plain names inside one
+scope's own list reads as "reset to exactly this list".
+
+```json
+{ "skills": ["!*", "review-pr", "build-graph"] }
+```
+
+Three rules worth committing to memory:
+
+- **Absent ≠ empty ≠ mask.** An absent key defers entirely to lower scopes and leaves the
+  projection filter **inactive**. An empty list `[]` is equivalent to absent — it is never a mask.
+  A deliberate mask is spelled `["!*"]`.
+- **Same-scope contradiction is fatal.** One scope's own list declaring both `name` and `!name`
+  for the same literal name aborts the resolve; pick one.
+- **De-selection is filter-only for human-authored content.** A de-selected name stops being
+  projected; the copy in the store is not deleted. `da config verify` reports every
+  present-but-unselected name so nothing becomes silently invisible.
+
+**Retired forms, still accepted.** `hooks` and `mcp` used to be booleans whose `false` masked the
+layers below. That model is gone, but an old manifest keeps loading — indefinitely, with no
+cutover date:
+
+| Legacy value | Resolves as | Warned? |
+|---|---|---|
+| `hooks: true` / `mcp: true` | absent | no — `true` meant "everything", which is what absent already means |
+| `hooks: false` / `mcp: false` | absent — it **no longer masks** | **yes** — re-express a genuine mask as `["!*"]` |
+| `hooks: ["PreToolUse", …]` (event names) | tokens dropped | **yes** — event names are not bundle names |
+| `rules: ["project"]` / `rules: ["global"]` (scope tokens) | tokens dropped | **yes** — scope tokens are not rule names |
+
+Every one of those warnings surfaces on the `selection` line of `da config verify`, naming the
+field and the layer that declared it. `da init` no longer fabricates `rules`, `hooks`, or `mcp`
+lists — they are author-owned selections now, so a generated manifest simply omits them and every
+filter stays inactive until you opt in.
+
+> **Not the same mechanism:** the `deny_locks` `"field:member"` entries described next are a
+> separate, pre-existing feature. `!name` is a *value-merge* token any scope may write; a
+> `deny_lock` is a *policy-authority* denial that binds lower-authority layers regardless of value
+> precedence. They are independent — do not conflate them.
 
 ### Locks and authority scopes
 
@@ -723,8 +791,10 @@ conferred scope. See [Locks and authority scopes](#locks-and-authority-scopes).
 
 ### Merge categories
 
-`scalar` (last-wins) · `set-union` (`skills`/`agents`/`rules`) · `map-merge` (`features`/`kg`/
-`stage_profiles`/`execution_profile`) · `ordered-replace` (`sources`/`extends`/`packages`).
+`scalar` (last-wins, incl. `settings`) · `set-union` (`skills`/`agents`/`rules`/`hooks`/`mcp`,
+token-aware — see [Token-aware set-union](#token-aware-set-union-the-selection-algorithm)) ·
+`map-merge` (`features`/`kg`/`stage_profiles`/`execution_profile`) · `ordered-replace`
+(`sources`/`extends`/`packages`).
 
 ### Lockfile keys
 

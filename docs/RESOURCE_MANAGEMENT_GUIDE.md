@@ -96,8 +96,32 @@ fan out to (consistent with each resource's `--help`):
 - **settings** → the per-platform settings files (e.g. Cursor / Claude Code settings,
   `cursorignore`).
 
-Because the projection is link-based, editing the canonical file and re-running `refresh`
-keeps every platform copy in sync from one edit.
+Because the rules projection is link-based, editing the canonical file and re-running `refresh`
+keeps every platform copy in sync from one edit. The **MCP** artifact is not a whole-file link:
+every scope's chosen MCP file contributes its server *definitions*, they merge **by server
+name** (the project scope winning per name), and the platform artifact is rendered from the
+merged result — so a project-scope MCP file no longer shadows the servers a global file defines.
+
+### Which names project: `rules` and `mcp` are name-selected
+
+A project's manifest chain may select which canonical names project:
+
+```json
+{ "rules": ["style", "!legacy-style"], "mcp": ["!*", "code-review-graph"] }
+```
+
+A **rule name** is the canonical file's stem (`style` for `style.mdc`); an **MCP name** is a
+*server* name — a key inside the file's `servers` / `mcpServers` object, not the file name.
+The lists merge across the whole config layer stack by the token-aware set-union rule documented
+in [Layered Configuration → Token-aware set-union](./LAYERED_CONFIG_GUIDE.md#token-aware-set-union-the-selection-algorithm):
+a plain name adds, `!name` excludes, `!*` masks everything from lower-precedence scopes. The
+filter **activates only once some scope declares a list**, so a project that declares none
+projects everything it discovers, exactly as before; `da init` no longer fabricates `rules`,
+`hooks`, or `mcp` lists.
+
+De-selection is **filter-only** and never a delete: `da <family> remove` is what removes a
+canonical file. A de-selected name stops being projected but stays under `~/.agents/`, and
+`da config verify` reports it as present-but-unselected so it is never silently invisible.
 
 ---
 
