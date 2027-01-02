@@ -77,9 +77,10 @@ type record struct {
 // must STAY migrated. A git site in any of them is a violation that no ledger
 // record can sanction; the value is the cutover it would regress.
 var lockedPackages = map[string]string{
-	modulePath + "/internal/graphstore": "go-git index/merge-base cutover (kg-code-graph-submodule-blindness)",
-	modulePath + "/internal/gitwt":      "go-git worktree manager",
-	modulePath + "/internal/gitremote":  "go-git remote resolution",
+	modulePath + "/internal/crgbehavior": "go-git history/worktree reads (crg behavior-preservation gate)",
+	modulePath + "/internal/graphstore":  "go-git index/merge-base cutover (kg-code-graph-submodule-blindness)",
+	modulePath + "/internal/gitwt":       "go-git worktree manager",
+	modulePath + "/internal/gitremote":   "go-git remote resolution",
 }
 
 // testScaffoldPackages are non-_test.go packages whose entire purpose is
@@ -236,6 +237,19 @@ var ledger = []record{
 	boundary("internal/credstore/keyring_darwin.go", "runSecurity", exeDynamic, 1,
 		"macOS Keychain reads and writes via /usr/bin/security; the Security.framework "+
 			"alternative needs cgo, which this module does not use"),
+
+	// ── code-review-graph behavior gate ──────────────────────────────────────
+	// The gate's SUBJECT is the pinned Python code-review-graph release, so
+	// the one process internal/crgbehavior spawns is that release's own
+	// entrypoint. Everything else in the lane is already native: revision
+	// resolution, history walking, commit metadata, tree diffing and blob
+	// reads go through go-git, and the per-commit worktrees come from
+	// internal/gitwt — which is why the package is cutover-locked above and
+	// carries no git record at all.
+	boundary("internal/crgbehavior/live.go", "cliVersion", exeDynamic, 1,
+		"`--version` of the discovered code-review-graph entrypoint: the gate certifies "+
+			"this module against ANOTHER RUNTIME's release, and that release reports its "+
+			"own identity only through its CLI, so the pin cannot be checked in process"),
 
 	// ── evaluation harness ───────────────────────────────────────────────────
 	boundary("internal/eval/runner/runner.go", "realExec", exeDynamic, 1,
