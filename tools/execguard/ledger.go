@@ -233,11 +233,9 @@ var ledger = []record{
 			"stdout JSON); the helper binary is operator-configured, so there is nothing to link against"),
 
 	// ── OS keychain ──────────────────────────────────────────────────────────
-	boundary("internal/credstore/keyring_darwin.go", "darwinKeyring.Get", exeDynamic, 1,
-		"macOS Keychain access via /usr/bin/security; the Security.framework "+
+	boundary("internal/credstore/keyring_darwin.go", "runSecurity", exeDynamic, 1,
+		"macOS Keychain reads and writes via /usr/bin/security; the Security.framework "+
 			"alternative needs cgo, which this module does not use"),
-	boundary("internal/credstore/keyring_darwin.go", "darwinKeyring.Set", exeDynamic, 1,
-		"macOS Keychain write via /usr/bin/security; see darwinKeyring.Get"),
 
 	// ── evaluation harness ───────────────────────────────────────────────────
 	boundary("internal/eval/runner/runner.go", "realExec", exeDynamic, 1,
