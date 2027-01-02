@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -118,15 +119,30 @@ func TestCRGToolBridgeSurfacesReleaseValidationErrors(t *testing.T) {
 	}
 	// The same message our own validator produces — this is the check that
 	// the two legs of the router speak one error vocabulary.
+	//
+	// The documentation URL's validator version is compared as a placeholder
+	// on BOTH sides: it is the version of the pydantic the release's
+	// virtualenv happens to have resolved, which is environment state the
+	// native leg cannot read out of the subprocess. That the native leg
+	// renders its OWN pin is covered in internal/crgrelease; what has to
+	// agree here is every part of the message the two legs actually author.
 	tool, _ := crgrelease.Lookup("list_graph_stats_tool")
 	_, toolErr := tool.Bind(json.RawMessage(`{"bogus":1}`))
 	if toolErr == nil {
 		t.Fatal("native validation accepted an unknown argument")
 	}
-	if toolErr.Message != text {
-		t.Errorf("native and bridge validation differ\nnative: %q\nbridge: %q",
-			toolErr.Message, text)
+	if got, want := maskValidatorVersion(text), maskValidatorVersion(toolErr.Message); got != want {
+		t.Errorf("native and bridge validation differ\nnative: %q\nbridge: %q", want, got)
 	}
+}
+
+// validatorDocsURL matches the validator documentation URL's version segment.
+var validatorDocsURL = regexp.MustCompile(`(https://errors\.pydantic\.dev/)[0-9.]+(/v/)`)
+
+// maskValidatorVersion replaces that version with a placeholder so two
+// messages can be compared on the text their authors control.
+func maskValidatorVersion(message string) string {
+	return validatorDocsURL.ReplaceAllString(message, "${1}<version>${2}")
 }
 
 // An absent release must be reported as an explicit, actionable condition.
