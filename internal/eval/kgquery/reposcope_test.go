@@ -10,6 +10,13 @@ import (
 	"github.com/AGOrcha/dot-agents/internal/graphstore"
 )
 
+// addRecorded registers a Go function under the OS-native path rel has inside
+// the checkout the graph was built in.
+func addRecorded(f *fakeReader, built, rel, qn string) {
+	p := filepath.Join(built, filepath.FromSlash(rel))
+	f.addFileNode(p, goFnAt(qn, p))
+}
+
 // goFnAt returns a Go function node recorded at file.
 func goFnAt(qn, file string) graphstore.GraphNode {
 	return graphstore.GraphNode{
@@ -56,12 +63,13 @@ func TestSeedSymbolsKeepsOnlyRepositoryFiles(t *testing.T) {
 // this repository, and they resolve as long as the files are present.
 func TestSeedSymbolsRerootsGraphBuiltInAnotherCheckout(t *testing.T) {
 	repo := repoDir(t, "internal/eval/foo.go", "cmd/main.go")
-	const built = "/elsewhere/dot-agents"
+	// An absolute checkout path that is not this one and does not exist.
+	built := filepath.Join(t.TempDir(), "worktree-b")
 
 	f := newFake()
-	f.addFileNode(built+"/internal/eval/foo.go", goFnAt("pkg.Foo", built+"/internal/eval/foo.go"))
-	f.addFileNode(built+"/cmd/main.go", goFnAt("pkg.Main", built+"/cmd/main.go"))
-	f.addFileNode(built+"/internal/gone.go", goFnAt("pkg.Gone", built+"/internal/gone.go"))
+	addRecorded(f, built, "internal/eval/foo.go", "pkg.Foo")
+	addRecorded(f, built, "cmd/main.go", "pkg.Main")
+	addRecorded(f, built, "internal/gone.go", "pkg.Gone")
 
 	seeds, err := mustNew(t, f).SeedSymbols(context.Background(), eval.LanguageGo, 10, repo)
 	if err != nil {
@@ -83,12 +91,11 @@ func TestSeedSymbolsRerootsGraphBuiltInAnotherCheckout(t *testing.T) {
 // graph has to be built rather than seeding a task from whatever it does hold.
 func TestSeedSymbolsMultiProjectStoreYieldsNothing(t *testing.T) {
 	repo := repoDir(t, "internal/eval/foo.go")
+	projects := t.TempDir()
 
 	f := newFake()
-	f.addFileNode("/home/dev/projects/dot-agents/internal/eval/foo.go",
-		goFnAt("pkg.Foo", "/home/dev/projects/dot-agents/internal/eval/foo.go"))
-	f.addFileNode("/home/dev/projects/ledger/internal/eval/foo.go",
-		goFnAt("ledger.Foo", "/home/dev/projects/ledger/internal/eval/foo.go"))
+	addRecorded(f, filepath.Join(projects, "dot-agents"), "internal/eval/foo.go", "pkg.Foo")
+	addRecorded(f, filepath.Join(projects, "ledger"), "internal/eval/foo.go", "ledger.Foo")
 
 	seeds, err := mustNew(t, f).SeedSymbols(context.Background(), eval.LanguageGo, 10, repo)
 	if err != nil {
