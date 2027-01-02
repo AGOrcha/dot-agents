@@ -35,11 +35,12 @@ func TestRuntimeHandle_WaitReturnsTheCachedExit(t *testing.T) {
 func TestAwaitReady_ReportsCallerCancellation(t *testing.T) {
 	s := &stubService{neverServes: true, block: true}
 	d := Deps{newClient: func(string) controlClient { return s }}.withDefaults()
+	d.runService = s.run
 	ctx, cancel := context.WithCancel(context.Background())
 	h := d.startRuntime(ctx, svc.Config{})
 	cancel()
 
-	err := d.awaitReady(ctx, "ctl.sock", h)
+	err := d.awaitReady(ctx, make(chan struct{}), h)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}

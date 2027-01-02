@@ -80,6 +80,11 @@ type Control struct {
 	// ownerUID is the uid a stop peer must match; defaults to the effective
 	// uid of this process.
 	ownerUID int
+	// onListen, when set, fires once this control plane's socket is bound.
+	// It is how the composing runtime learns that IT owns the socket, which
+	// a dial of the path cannot tell it (the answer may come from the
+	// instance that won the race).
+	onListen func()
 
 	wg sync.WaitGroup
 }
@@ -98,6 +103,9 @@ func NewControl(socketPath string, provider StateProvider, requestStop func()) *
 	}
 }
 
+// OnListen registers a callback fired once Serve has bound the socket.
+func (c *Control) OnListen(fn func()) { c.onListen = fn }
+
 // SocketPath returns the socket path the control plane binds on Serve.
 func (c *Control) SocketPath() string { return c.socketPath }
 
@@ -109,6 +117,9 @@ func (c *Control) Serve(ctx context.Context) error {
 	ln, err := listenControl(c.socketPath)
 	if err != nil {
 		return err
+	}
+	if c.onListen != nil {
+		c.onListen()
 	}
 	closed := make(chan struct{})
 	defer close(closed)

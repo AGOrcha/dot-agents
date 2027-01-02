@@ -498,3 +498,78 @@ func TestRunLeavesNoGoroutines(t *testing.T) {
 		t.Errorf("goroutine leak after clean shutdown: %d running, baseline %d", n, base)
 	}
 }
+
+// TestRunOnReadyFiresOnceBothListenersAreBound pins the readiness contract a
+// CLI start depends on: OnReady is raised by THIS runtime's own listeners —
+// never by a probe that another instance could answer — and only after both
+// are serving.
+func TestRunOnReadyFiresOnceBothListenersAreBound(t *testing.T) {
+	skipNoControlPlane(t)
+	ready := make(chan struct{})
+	cfg := Config{
+		RepoDir:       t.TempDir(),
+		ControlSocket: sock(t),
+		HTTPAddr:      freeAddr(t),
+		OnReady:       func() { close(ready) },
+	}
+	cancel, done := startRun(t, cfg)
+
+	select {
+	case <-ready:
+	case <-time.After(startupTimeout):
+		t.Fatal("Run never reported readiness")
+	}
+	waitControl(t, cfg.ControlSocket)
+	waitHealthz(t, cfg.HTTPAddr)
+
+	cancel()
+	if err := waitRun(t, done); err != nil {
+		t.Fatalf("Run = %v, want a clean shutdown", err)
+	}
+}
+
+// TestRunOnReadyStaysSilentWhenAListenerFails is the other half: a runtime
+// that cannot bind must never report itself ready, or a caller would claim a
+// pidfile for a service that is about to die.
+func TestRunOnReadyStaysSilentWhenAListenerFails(t *testing.T) {
+	skipNoControlPlane(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("occupy port: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	reported := make(chan struct{}, 1)
+	cfg := Config{
+		RepoDir:       t.TempDir(),
+		ControlSocket: sock(t),
+		HTTPAddr:      ln.Addr().String(),
+		OnReady:       func() { reported <- struct{}{} },
+	}
+	_, done := startRun(t, cfg)
+	if err := waitRun(t, done); err == nil {
+		t.Fatal("Run = nil, want the HTTP listen failure")
+	}
+	select {
+	case <-reported:
+		t.Error("readiness was reported although a listener never bound")
+	default:
+	}
+}
+
+// TestReadyGateFiresExactlyOnce guards the gate itself: listeners report
+// from different goroutines, and a late or repeated notification must not
+// raise readiness a second time.
+func TestReadyGateFiresExactlyOnce(t *testing.T) {
+	var fired int
+	gate := newReadyGate(2, func() { fired++ })
+	for range 4 {
+		gate.listenerUp()
+	}
+	if fired != 1 {
+		t.Errorf("onReady fired %d times, want exactly 1", fired)
+	}
+	// A gate with no callback (Config.OnReady unset, the default) simply
+	// absorbs its notifications.
+	newReadyGate(1, nil).listenerUp()
+}

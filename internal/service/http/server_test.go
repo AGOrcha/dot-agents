@@ -399,3 +399,51 @@ func waitForAddr(t *testing.T, srv *Server) string {
 	t.Fatal("server did not bind an address in time")
 	return ""
 }
+
+// TestServerOnListenFiresWhenTheEdgeIsBound pins the readiness signal the
+// composing runtime relies on: it comes from this server's own listener, not
+// from a probe of the address, and it fires before the edge serves traffic.
+func TestServerOnListenFiresWhenTheEdgeIsBound(t *testing.T) {
+	srv := newTestServer(fakeState{})
+	bound := make(chan string, 1)
+	srv.OnListen(func() { bound <- srv.Addr() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	select {
+	case addr := <-bound:
+		if addr == "127.0.0.1:0" || addr == "" {
+			t.Errorf("OnListen fired before the address resolved: %q", addr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnListen never fired")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve = %v, want a clean shutdown", err)
+	}
+}
+
+// TestServerOnListenStaysSilentWhenTheBindFails is the half that keeps a
+// caller from acting on a server that never came up.
+func TestServerOnListenStaysSilentWhenTheBindFails(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("occupy port: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	srv := New(ln.Addr().String(), fakeState{}, events.NewInProcBus())
+	fired := make(chan struct{}, 1)
+	srv.OnListen(func() { fired <- struct{}{} })
+	if err := srv.Serve(context.Background()); err == nil {
+		t.Fatal("Serve = nil, want a listen failure")
+	}
+	select {
+	case <-fired:
+		t.Error("OnListen fired although the bind failed")
+	default:
+	}
+}

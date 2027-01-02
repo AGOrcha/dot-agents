@@ -44,6 +44,11 @@ func (s *stubService) run(ctx context.Context, cfg svc.Config) error {
 	s.cfg = cfg
 	s.serving = !s.neverServes
 	s.mu.Unlock()
+	// A runtime that never binds never reports ready — exactly what
+	// internal/service does when a listener fails.
+	if !s.neverServes && cfg.OnReady != nil {
+		cfg.OnReady()
+	}
 	if s.block {
 		<-ctx.Done()
 	}
@@ -291,8 +296,8 @@ func TestRun_ForegroundReportsARuntimeThatNeverAnswers(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a readiness timeout")
 	}
-	if !strings.Contains(err.Error(), "did not answer") {
-		t.Errorf("error %q should say the service never answered", err)
+	if !strings.Contains(err.Error(), "did not report both listeners ready") {
+		t.Errorf("error %q should say the runtime never reported ready", err)
 	}
 }
 
@@ -373,7 +378,7 @@ func TestRun_DetachFailsWhenTheBannerCannotBeWritten(t *testing.T) {
 	dir := t.TempDir()
 	s := &stubService{}
 	deps := foregroundDeps(dir, s)
-	deps.spawn = (&spawnRecorder{pid: 9, serves: s}).spawn
+	deps.spawn = (&spawnRecorder{pid: 9, serves: s, claims: true}).spawn
 	deps.JSON = func() bool { return true }
 
 	if err := executeTo(t, deps, failingWriter{}, "run", "-d"); err == nil {
@@ -384,7 +389,8 @@ func TestRun_DetachFailsWhenTheBannerCannotBeWritten(t *testing.T) {
 // ── detached mode ────────────────────────────────────────────────────────────
 
 // spawnRecorder captures the argv and log path a detach would have used, and
-// models what the child does next: answer the socket, exit, or neither.
+// models what the child does next: claim the pidfile (what a child that
+// reached readiness does), exit, or neither.
 type spawnRecorder struct {
 	args    []string
 	logPath string
@@ -392,6 +398,10 @@ type spawnRecorder struct {
 	err     error
 	// serves is marked as serving the moment the child starts.
 	serves *stubService
+	// claims models a child that reached readiness and wrote its pidfile,
+	// after claimDelay.
+	claims     bool
+	claimDelay time.Duration
 	// exitErr, when exits is set, is the child's exit status.
 	exits   bool
 	exitErr error
@@ -402,14 +412,29 @@ func (s *spawnRecorder) spawn(args []string, logPath string) (*detachedChild, er
 	if s.err != nil {
 		return nil, s.err
 	}
+	child := &detachedChild{pid: s.pid, exited: make(chan error, 1)}
 	if s.serves != nil {
 		s.serves.markServing()
 	}
-	child := &detachedChild{pid: s.pid, exited: make(chan error, 1)}
+	if s.claims {
+		go s.claimPIDFile(args)
+	}
 	if s.exits {
 		child.exited <- s.exitErr
 	}
 	return child, nil
+}
+
+// claimPIDFile writes the pidfile the way a child that finished starting
+// does: from the argv it was handed, after its own runtime reported ready.
+func (s *spawnRecorder) claimPIDFile(args []string) {
+	time.Sleep(s.claimDelay)
+	for i, arg := range args {
+		if arg == "--"+pidFileFlag && i+1 < len(args) {
+			_ = writePIDFile(args[i+1], s.pid)
+			return
+		}
+	}
 }
 
 // TestRun_DetachSucceedsOnlyAfterTheChildAnswers is the contract `-d` now
@@ -418,7 +443,7 @@ func (s *spawnRecorder) spawn(args []string, logPath string) (*detachedChild, er
 func TestRun_DetachSucceedsOnlyAfterTheChildAnswers(t *testing.T) {
 	dir := t.TempDir()
 	s := &stubService{}
-	sp := &spawnRecorder{pid: 4242, serves: s}
+	sp := &spawnRecorder{pid: 4242, serves: s, claims: true}
 	deps := foregroundDeps(dir, s)
 	deps.spawn = sp.spawn
 
@@ -436,8 +461,28 @@ func TestRun_DetachSucceedsOnlyAfterTheChildAnswers(t *testing.T) {
 	if !strings.Contains(out, "da service detached (pid 4242)") || !strings.Contains(out, logPath) {
 		t.Errorf("banner must report the child and its log:\n%s", out)
 	}
-	if _, ok := readPIDFile(filepath.Join(dir, ".agents", "active", pidFileName)); ok {
-		t.Error("the starting command must leave the pidfile to the serving child")
+	pid, ok := readPIDFile(filepath.Join(dir, ".agents", "active", pidFileName))
+	if !ok || pid != 4242 {
+		t.Errorf("pidfile = (%d, %v), want the child's 4242 readable the moment run -d returns", pid, ok)
+	}
+}
+
+// TestRun_DetachWaitsForTheChildToClaimThePidfile is the read-straight-after
+// contract: a caller that runs `da service run -d` and immediately reads the
+// pidfile must find it, even when the child takes a moment to write it.
+func TestRun_DetachWaitsForTheChildToClaimThePidfile(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "service.pid")
+	s := &stubService{}
+	sp := &spawnRecorder{pid: 4343, serves: s, claims: true, claimDelay: 150 * time.Millisecond}
+	deps := foregroundDeps(dir, s)
+	deps.spawn = sp.spawn
+
+	if _, err := execute(t, deps, "run", "-d", "--"+pidFileFlag, pidFile); err != nil {
+		t.Fatalf("run -d: %v", err)
+	}
+	if pid, ok := readPIDFile(pidFile); !ok || pid != 4343 {
+		t.Errorf("pidfile = (%d, %v), want the child's 4343 already on disk", pid, ok)
 	}
 }
 
@@ -468,6 +513,27 @@ func TestRun_DetachReportsAChildThatDies(t *testing.T) {
 	}
 }
 
+// TestRun_DetachReportsLosingTheRaceToAnotherInstance covers the concurrent
+// start from the parent's side: by the time this child died, another
+// instance owned the socket, so the refusal — not a generic startup failure
+// — is what the caller needs to read.
+func TestRun_DetachReportsLosingTheRaceToAnotherInstance(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "service.pid")
+	winner := &stubService{}
+	sp := &spawnRecorder{pid: 79, serves: winner, exits: true, exitErr: errors.New("exit status 1")}
+	deps := foregroundDeps(dir, winner)
+	deps.spawn = sp.spawn
+
+	_, err := execute(t, deps, "run", "-d", "--"+pidFileFlag, pidFile)
+	if err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("err = %v, want the already-running refusal", err)
+	}
+	if _, ok := readPIDFile(pidFile); ok {
+		t.Error("the loser must not write a pidfile")
+	}
+}
+
 func TestRun_DetachReportsAChildThatNeverAnswers(t *testing.T) {
 	dir := t.TempDir()
 	sp := &spawnRecorder{pid: 78}
@@ -479,7 +545,7 @@ func TestRun_DetachReportsAChildThatNeverAnswers(t *testing.T) {
 	if err == nil {
 		t.Fatal("a child that never answers must fail the command")
 	}
-	for _, want := range []string{"pid 78", "did not answer", logFileName} {
+	for _, want := range []string{"pid 78", "did not finish starting", logFileName} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q omits %q", err, want)
 		}
@@ -533,7 +599,7 @@ func TestRun_DetachRefusesWhenAServiceIsAlreadyRunning(t *testing.T) {
 func TestRun_DetachPassesResolvedValuesToTheChild(t *testing.T) {
 	dir := t.TempDir()
 	s := &stubService{}
-	sp := &spawnRecorder{pid: 11, serves: s}
+	sp := &spawnRecorder{pid: 11, serves: s, claims: true}
 	deps := foregroundDeps(dir, s)
 	deps.spawn = sp.spawn
 

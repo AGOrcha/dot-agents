@@ -12,20 +12,21 @@ import (
 	svc "github.com/AGOrcha/dot-agents/internal/service"
 )
 
-// Startup is gated on the control socket, not on the process table: a pid
-// proves a process was forked, while an answer on the socket proves the
-// runtime owns its listeners. Everything here follows from that — `run`
-// refuses to start when the socket already answers, claims the pidfile only
-// after its own runtime answers, and `run -d` reports success only once the
-// child answers.
+// Startup is gated on this process's own runtime, never on a probe of the
+// socket: during a concurrent start the socket answers for the instance that
+// WON the race, so a prober would claim the pidfile for a runtime that is
+// about to fail. The foreground path therefore waits for internal/service's
+// OnReady callback — raised only after its own control socket and HTTP edge
+// are bound — and the detached path waits for its own child's pid to appear
+// in the pidfile, which that child writes from the same signal.
 const (
-	// defaultReadyTimeout bounds the wait for a starting runtime to answer.
+	// defaultReadyTimeout bounds the wait for a starting runtime to report.
 	// Binding two listeners and registering the tasks is sub-second work; the
 	// budget is generous so a loaded machine is not called a failure.
 	defaultReadyTimeout = 10 * time.Second
-	// readyPollInterval is how often the startup wait re-probes the socket.
+	// readyPollInterval is how often a startup wait re-checks its condition.
 	readyPollInterval = 25 * time.Millisecond
-	// probeTimeout bounds a single readiness or already-running probe.
+	// probeTimeout bounds a single already-running probe.
 	probeTimeout = 2 * time.Second
 	// logTailBytes is how much of a failed child's output is quoted back in
 	// the error; the full output stays in the log file.
@@ -40,6 +41,13 @@ func (d Deps) refuseWhenRunning(ctx context.Context, p paths) error {
 	if !d.controlAnswers(ctx, d.newClient(p.controlSocket)) {
 		return nil
 	}
+	return d.alreadyRunningError(p)
+}
+
+// alreadyRunningError is the refusal a start reports when the control socket
+// belongs to someone else — either found before starting, or discovered when
+// this runtime lost the race for it.
+func (d Deps) alreadyRunningError(p paths) error {
 	msg := fmt.Sprintf("a da service is already running on %s", p.controlSocket)
 	if pid, ok := readPIDFile(p.pidFile); ok {
 		msg = fmt.Sprintf("%s (pid %d)", msg, pid)
@@ -96,14 +104,17 @@ func (h *runtimeHandle) wait() error {
 	return h.err
 }
 
-// awaitReady blocks until the runtime answers its control socket, returns
-// early, or the readiness budget expires.
-func (d Deps) awaitReady(ctx context.Context, socket string, h *runtimeHandle) error {
-	client := d.newClient(socket)
+// awaitReady blocks until this runtime reports both listeners bound, returns
+// early, or the readiness budget expires. The ready channel is closed by the
+// runtime's own OnReady callback, so a service that another process is
+// serving can never be mistaken for this one.
+func (d Deps) awaitReady(ctx context.Context, ready <-chan struct{}, h *runtimeHandle) error {
 	deadline := time.Now().Add(d.readyTimeout)
 	for {
-		if d.controlAnswers(ctx, client) {
+		select {
+		case <-ready:
 			return nil
+		default:
 		}
 		if err, exited := h.exitedNow(); exited {
 			return exitedBeforeServing(err)
@@ -112,7 +123,7 @@ func (d Deps) awaitReady(ctx context.Context, socket string, h *runtimeHandle) e
 			return err
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the service did not answer %s within %s", socket, d.readyTimeout)
+			return errors.New("the service did not report both listeners ready within " + d.readyTimeout.String())
 		}
 	}
 }
@@ -140,10 +151,15 @@ func exitedBeforeServing(err error) error {
 	return errors.New("the service stopped before it began serving")
 }
 
-// startupError renders a failed start. A listener that could not bind is the
-// common case and the one a caller can act on, so the address or socket path
-// is named with the flag that changes it.
-func (d Deps) startupError(err error, cfg svc.Config) error {
+// startupError renders a failed start. Losing the race for the control
+// socket is reported as "already running" — checked first, because the bind
+// error underneath it ("address in use") would otherwise be dressed up as a
+// configuration problem. A listener that could not bind for any other reason
+// names the address or socket path and the flag that changes it.
+func (d Deps) startupError(ctx context.Context, err error, cfg svc.Config, p paths) error {
+	if d.controlAnswers(ctx, d.newClient(cfg.ControlSocket)) {
+		return d.alreadyRunningError(p)
+	}
 	var opErr *net.OpError
 	if !errors.As(err, &opErr) || opErr.Op != "listen" {
 		return fmt.Errorf("da service run: %w", err)

@@ -95,6 +95,10 @@ type Server struct {
 	httpSrv   *nethttp.Server
 
 	shutdownTimeout time.Duration
+	// onListen, when set, fires once this server's listener is bound. It is
+	// how the composing runtime learns that ITS OWN edge is up, which a
+	// probe of the address cannot tell it (another process may answer).
+	onListen func()
 
 	mu         sync.Mutex
 	mounts     []string // exact paths already claimed (built-in routes + mounts)
@@ -123,6 +127,11 @@ func New(addr string, sched StateProvider, bus events.EventBus) *Server {
 	mux.HandleFunc("GET "+routeTasks, s.handleTasks)
 	return s
 }
+
+// OnListen registers a callback fired once Serve has bound the listener.
+// Readiness has to come from the listener itself: an address that answers
+// proves only that someone is serving it, not that this server is.
+func (s *Server) OnListen(fn func()) { s.onListen = fn }
 
 // Handler returns the underlying request multiplexer. It is exposed so tests
 // (and embedders) can drive the routes via httptest without binding a socket.
@@ -240,6 +249,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.mu.Lock()
 	s.actualAddr = ln.Addr().String()
 	s.mu.Unlock()
+	if s.onListen != nil {
+		s.onListen()
+	}
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- s.httpSrv.Serve(ln) }()

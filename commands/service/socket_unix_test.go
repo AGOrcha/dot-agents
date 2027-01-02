@@ -157,6 +157,68 @@ func TestService_SecondStartIsRefusedAndLeavesThePidfileAlone(t *testing.T) {
 	waitForExit(t, inst)
 }
 
+// TestService_ConcurrentStartsLeaveOneServiceAndOnePidfile drives two real
+// runtimes at one socket at the same time. Exactly one may win, the loser
+// must say so and touch nothing, and the pidfile must name the instance that
+// is actually serving — the case a socket probe used to get wrong, because
+// the loser's probe was answered by the winner.
+func TestService_ConcurrentStartsLeaveOneServiceAndOnePidfile(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "ctl.sock")
+	pidFile := filepath.Join(dir, "service.pid")
+
+	type outcome struct {
+		pid int
+		err error
+	}
+	results := make(chan outcome, 2)
+	for _, pid := range []int{1001, 1002} {
+		deps := repoDeps(dir)
+		deps.pid = func() int { return pid }
+		go func() {
+			_, err := execute(t, deps, "run",
+				"--"+controlSocketFlag, socket, "--"+pidFileFlag, pidFile, "--addr", "127.0.0.1:0")
+			results <- outcome{pid: pid, err: err}
+		}()
+	}
+
+	// The winner serves until stopped, so the first result is the loser.
+	loser := <-results
+	if loser.err == nil {
+		t.Fatal("both starts claimed the socket")
+	}
+	if !strings.Contains(loser.err.Error(), "already running") {
+		t.Errorf("loser reported %q, want the already-running refusal", loser.err)
+	}
+	winner := 1001 + 1002 - loser.pid
+	waitForPID(t, pidFile, winner)
+
+	out, err := execute(t, repoDeps(dir), "stop", "--"+controlSocketFlag, socket)
+	if err != nil {
+		t.Fatalf("stop: %v\n%s", err, out)
+	}
+	if won := <-results; won.err != nil {
+		t.Fatalf("the serving instance returned %v", won.err)
+	}
+	if pid, ok := readPIDFile(pidFile); ok {
+		t.Errorf("pidfile still records pid %d after shutdown", pid)
+	}
+}
+
+// waitForPID blocks until the pidfile records want.
+func waitForPID(t *testing.T, pidFile string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if pid, ok := readPIDFile(pidFile); ok && pid == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	pid, ok := readPIDFile(pidFile)
+	t.Fatalf("pidfile = (%d, %v), want the serving instance's %d", pid, ok, want)
+}
+
 // TestService_ShutsDownOnSIGINT pins the foreground contract systemd and
 // launchd rely on: a terminal interrupt brings the service down cleanly.
 func TestService_ShutsDownOnSIGINT(t *testing.T) {

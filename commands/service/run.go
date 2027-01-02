@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -125,11 +126,11 @@ func (d Deps) runRun(cmd *cobra.Command, f runFlags) error {
 // runForeground runs the service in this process until SIGINT/SIGTERM or an
 // authorized control-plane stop brings it down.
 //
-// The order matters: nothing on disk is touched until this runtime owns the
-// control socket. A start that loses the socket race, cannot bind the HTTP
-// edge, or dies on a too-long socket path therefore leaves a running
-// instance's pidfile exactly as it found it, and reports why it failed
-// instead of pretending to have started.
+// The order matters: nothing on disk is touched until THIS runtime reports
+// both its listeners bound. A start that loses the race for the control
+// socket, cannot bind the HTTP edge, or dies on a too-long socket path
+// therefore leaves a running instance's pidfile exactly as it found it, and
+// reports why it failed instead of pretending to have started.
 func (d Deps) runForeground(cmd *cobra.Command, cfg svc.Config, p paths) error {
 	ctx, stop := d.signalContext(commandContext(cmd))
 	defer stop()
@@ -139,11 +140,13 @@ func (d Deps) runForeground(cmd *cobra.Command, cfg svc.Config, p paths) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	ready := make(chan struct{})
+	cfg.OnReady = sync.OnceFunc(func() { close(ready) })
 	h := d.startRuntime(runCtx, cfg)
-	if err := d.awaitReady(runCtx, cfg.ControlSocket, h); err != nil {
+	if err := d.awaitReady(runCtx, ready, h); err != nil {
 		cancel()
 		h.wait()
-		return d.startupError(err, cfg)
+		return d.startupError(commandContext(cmd), err, cfg, p)
 	}
 	pid := d.pid()
 	if err := d.claimAndAnnounce(cmd, cfg, p, pid); err != nil {
@@ -191,18 +194,20 @@ func (d Deps) runDetached(cmd *cobra.Command, cfg svc.Config, p paths) error {
 	return d.emitBanner(cmd.OutOrStdout(), bannerDetached, child.pid, cfg, p)
 }
 
-// awaitChild waits for the detached child to answer the control socket. A
-// child that exits first, or never answers, is a failed start: the error
-// quotes what the child wrote and points at its log.
+// awaitChild waits for the detached child to claim the pidfile, which the
+// child writes only once its OWN runtime reported both listeners bound. That
+// is stricter than waiting for the socket to answer (during a concurrent
+// start the answer comes from the other instance) and it is what makes the
+// pidfile readable the moment this command returns. A child that exits
+// first, or never claims the file, is a failed start.
 func (d Deps) awaitChild(ctx context.Context, cfg svc.Config, p paths, child *detachedChild) error {
-	client := d.newClient(cfg.ControlSocket)
 	deadline := time.Now().Add(d.readyTimeout)
 	for {
-		if d.controlAnswers(ctx, client) {
+		if pid, ok := readPIDFile(p.pidFile); ok && pid == child.pid {
 			return nil
 		}
 		if err, exited := child.exitedNow(); exited {
-			return d.childStartupError(p, child.pid, err)
+			return d.childExitError(ctx, cfg, p, child.pid, err)
 		}
 		if err := sleepUntilNextProbe(ctx); err != nil {
 			return err
@@ -211,6 +216,16 @@ func (d Deps) awaitChild(ctx context.Context, cfg svc.Config, p paths, child *de
 			return d.childTimeoutError(cfg, p, child.pid)
 		}
 	}
+}
+
+// childExitError reports a detached child that died during startup. A child
+// that lost the race for the control socket gets the same "already running"
+// refusal a foreground loser does.
+func (d Deps) childExitError(ctx context.Context, cfg svc.Config, p paths, pid int, waitErr error) error {
+	if d.controlAnswers(ctx, d.newClient(cfg.ControlSocket)) {
+		return d.alreadyRunningError(p)
+	}
+	return d.childStartupError(p, pid, waitErr)
 }
 
 // childStartupError reports a detached child that died during startup.
@@ -228,11 +243,11 @@ func (d Deps) childStartupError(p paths, pid int, waitErr error) error {
 }
 
 // childTimeoutError reports a detached child that is still alive but has not
-// answered in time.
-func (d Deps) childTimeoutError(cfg svc.Config, p paths, pid int) error {
+// finished starting in time.
+func (d Deps) childTimeoutError(_ svc.Config, p paths, pid int) error {
 	return d.ErrorWithHints(
-		fmt.Sprintf("the detached da service (pid %d) did not answer %s within %s",
-			pid, cfg.ControlSocket, d.readyTimeout),
+		fmt.Sprintf("the detached da service (pid %d) did not finish starting within %s",
+			pid, d.readyTimeout),
 		"Its output so far is in "+p.logFile+".",
 		fmt.Sprintf("It is still running: stop it with `kill %d` once you know why it is slow to start.", pid))
 }
