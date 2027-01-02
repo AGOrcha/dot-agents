@@ -158,6 +158,10 @@ var ledger = []record{
 		"re-exec of this da binary (os.Executable) to run `kg bridge query` with its own cwd/env"),
 	boundary(filePlanTask, "deriveScopeKGBridgeQuery", exeDynamic, 1,
 		"re-exec of this da binary (os.Executable) to derive a task write-scope from `kg bridge query`"),
+	boundary("commands/service/detach.go", "spawnDetachedProcess", exeDynamic, 1,
+		"re-exec of this da binary (os.Executable) as the detached `da service run -d` "+
+			"child: the service must OUTLIVE this process and leave the starting "+
+			"shell's session, which no in-process API can do"),
 
 	// ── GitHub CLI ───────────────────────────────────────────────────────────
 	boundary("commands/workflow/journal.go", "ghJSON", "gh", 1,

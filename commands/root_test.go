@@ -48,7 +48,7 @@ func TestNewRootCommand_RegistersAllSubcommands(t *testing.T) {
 		"init", "add", "remove", "refresh", "import",
 		"status", "doctor", "skills", "agents", "hooks",
 		"rules", "mcp", "settings", "review", "sync",
-		"explain", "install", "session",
+		"explain", "install", "session", "service",
 	}
 
 	for _, name := range expected {
