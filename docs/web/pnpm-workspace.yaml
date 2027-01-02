@@ -10,3 +10,12 @@ allowBuilds:
   esbuild: true
   sharp: true
   workerd: true
+
+# Security overrides for transitive deps whose parents have no fixed release:
+# svgo 4.1.0 still pins css-select 6 / css-what 7 (which pull domutils 3), and
+# miniflare 5 pins ws 8.23.1. Drop each entry once the parent ships a fix.
+overrides:
+  ws: ^8.23.4
+  css-select: ^7.0.0
+  css-what: ^8.1.0
+  domutils: ^4.1.0
