@@ -235,6 +235,56 @@ func TestRun_ForegroundRefusesWhenAServiceIsAlreadyRunning(t *testing.T) {
 	}
 }
 
+// lateAnswerClient answers only after the first probe: it models the
+// instance that wins the socket a moment after this one checked and started.
+type lateAnswerClient struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (c *lateAnswerClient) Status(context.Context) ([]scheduler.TaskState, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	if c.calls == 1 {
+		return nil, fmt.Errorf("%w: stub", servicehttp.ErrControlUnavailable)
+	}
+	return nil, nil
+}
+
+func (c *lateAnswerClient) Stop(context.Context) error { return nil }
+
+// TestRun_ForegroundReportsLosingTheRaceToAnotherInstance covers the
+// concurrent start from the loser's side: nothing was running when it
+// checked, its own runtime then failed to bind, and by the time it explains
+// itself the socket belongs to the winner. The refusal — not the bind error
+// under it — is what the caller needs, and the winner's pidfile is untouched.
+func TestRun_ForegroundReportsLosingTheRaceToAnotherInstance(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "service.pid")
+	if err := writePIDFile(pidFile, 4242); err != nil {
+		t.Fatal(err)
+	}
+	s := &stubService{neverServes: true,
+		runErr: listenError("unix", filepath.Join(dir, "ctl.sock"), errors.New("bind: address already in use"))}
+	deps := foregroundDeps(dir, s)
+	client := &lateAnswerClient{}
+	deps.newClient = func(string) controlClient { return client }
+
+	_, err := execute(t, deps, "run", "--"+pidFileFlag, pidFile)
+	if err == nil {
+		t.Fatal("expected the loser to fail")
+	}
+	for _, want := range []string{"already running", "4242"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q omits %q", err, want)
+		}
+	}
+	if pid, ok := readPIDFile(pidFile); !ok || pid != 4242 {
+		t.Errorf("pidfile = (%d, %v), want the winner's 4242 untouched", pid, ok)
+	}
+}
+
 // TestRun_ForegroundReportsAPortClash covers the second-repo case: the HTTP
 // edge port is shared by every repo, so the clash must name the address and
 // the flag that moves it.
