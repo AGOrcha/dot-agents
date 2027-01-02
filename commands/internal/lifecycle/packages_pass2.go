@@ -146,6 +146,84 @@ func HydratePackagesUnits(projectPath, projectName string, ensureRes *config.Ens
 	return units, true, nil
 }
 
+// PreviewPackagesUnits is the DRY-RUN counterpart of HydratePackagesUnits. A
+// dry run must not fetch, materialize, or write a lock, so pass-1/pass-2 are
+// both skipped — but the shared-target projection still has to be PREVIEWED
+// with the packages units in the wanted set. Without them every already
+// projected packages link looks like a stale managed output and the preview
+// reports a prune the real run would never perform.
+//
+// It reconstructs the unit set purely from data already on disk: the declared
+// packages[] of the read-only (Frozen: no fetch, no write) resolved snapshot,
+// intersected with the kind:artifact entries the lock already records. That
+// intersection is exactly what a real run would project — a declared ref keeps
+// its link, a ref the manifest no longer declares is still reported as pruned.
+// A declared ref with no locked artifact entry yet has nothing projected to
+// preserve, so it is omitted rather than guessed at (its digest is only
+// knowable after a fetch the dry run must not perform).
+//
+// participated mirrors HydratePackagesUnits: true whenever packages are
+// declared or artifact units are still locked, so the caller routes the
+// preview through the CAS-aware projection (including its one-to-zero prune).
+// A project with no manifest declares nothing and has nothing projected, so
+// it previews as a plain no-op rather than a resolution failure.
+func PreviewPackagesUnits(projectPath string) (units []platform.ResolvedUnit, participated bool, err error) {
+	if _, err := config.LoadAgentsRC(projectPath); err != nil {
+		return nil, false, nil
+	}
+	existing, err := config.ReadUnits(projectPath)
+	if err != nil {
+		return nil, false, fmt.Errorf("packages: reading lock: %w", err)
+	}
+	res, err := config.EnsureResolved(projectPath, config.EnsureOpts{Frozen: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("packages: previewing resolved config: %w", err)
+	}
+	declared := res.Snapshot.Effective.Packages
+	if len(declared) == 0 && !anyArtifactUnit(existing.Units) {
+		return nil, false, nil
+	}
+	agentsHome := config.AgentsHome()
+	units = make([]platform.ResolvedUnit, 0, len(declared))
+	for _, pkg := range declared {
+		locked, ok := existing.Units[pkg.Ref]
+		if !ok || locked.Kind != config.UnitKindArtifact {
+			continue
+		}
+		unit, err := lockedArtifactUnit(agentsHome, pkg.Ref, locked.Digest)
+		if err != nil {
+			return nil, true, err
+		}
+		units = append(units, unit)
+	}
+	return units, true, nil
+}
+
+// lockedArtifactUnit rebuilds one resolved unit from a lock entry alone — the
+// ref supplies the identity (source id, family bucket, name) and the locked
+// digest supplies the immutable CAS path. No fetch, no materialize, no store
+// read: this is the preview-only construction PreviewPackagesUnits needs.
+// ContentDigest is deliberately left empty — nothing is verified on a path
+// that performs no link — so the preview never implies an integrity check it
+// did not run.
+func lockedArtifactUnit(agentsHome, ref, digest string) (platform.ResolvedUnit, error) {
+	parts, err := config.ParsePackageRef(ref)
+	if err != nil {
+		return platform.ResolvedUnit{}, fmt.Errorf("packages ref %q: %w", ref, err)
+	}
+	bucket, name, err := splitPackageArtifactFamily(parts.ArtifactPath)
+	if err != nil {
+		return platform.ResolvedUnit{}, fmt.Errorf("packages ref %q: %w", ref, err)
+	}
+	return platform.ResolvedUnit{
+		Family:   bucket,
+		Name:     name,
+		SourceID: parts.SourceID,
+		Digest:   digest,
+		CASPath:  config.ArtifactStorePath(agentsHome, bucket, digest),
+	}, nil
+}
+
 // resolvePackagesUnits is H9's write half: every declared ref is fetched at
 // its manifest version-spec and materialized FIRST, accumulating the lock +
 // content-integrity candidates in memory; only after ALL of them succeed is a
