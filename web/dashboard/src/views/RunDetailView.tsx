@@ -36,7 +36,7 @@ export default function RunDetailView() {
     // drill-down resolves the same iter-log entry the run was discovered in.
     const dir = iterLogDir || data?.iter_log_dir || ''
     const qs = dir ? `?iter_log_dir=${encodeURIComponent(dir)}` : ''
-    navigate(`/iterations/${n}${qs}`)
+    void navigate(`/iterations/${n}${qs}`)
   }
 
   return (
