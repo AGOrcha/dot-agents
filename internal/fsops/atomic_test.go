@@ -86,12 +86,12 @@ func TestWriteFileAtomicWriteFailure(t *testing.T) {
 	dir := t.TempDir()
 	withCreateTemp(t, func(d, _ string) (atomicTempFile, error) {
 		// Real temp so cleanup's Remove has something to delete.
-		real, err := os.CreateTemp(d, ".fsops-*.tmp")
+		tmp, err := os.CreateTemp(d, ".fsops-*.tmp")
 		if err != nil {
 			return nil, err
 		}
-		_ = real.Close()
-		return errWriteTemp{name: real.Name()}, nil
+		_ = tmp.Close()
+		return errWriteTemp{name: tmp.Name()}, nil
 	})
 	if err := WriteFileAtomic(filepath.Join(dir, "x"), []byte("y")); err == nil {
 		t.Fatal("want write-temp error")
@@ -108,11 +108,11 @@ func (e errCloseTemp) Name() string                { return e.f.Name() }
 func TestWriteFileAtomicCloseFailure(t *testing.T) {
 	dir := t.TempDir()
 	withCreateTemp(t, func(d, pattern string) (atomicTempFile, error) {
-		real, err := os.CreateTemp(d, pattern)
+		tmp, err := os.CreateTemp(d, pattern)
 		if err != nil {
 			return nil, err
 		}
-		return errCloseTemp{f: real}, nil
+		return errCloseTemp{f: tmp}, nil
 	})
 	if err := WriteFileAtomic(filepath.Join(dir, "x"), []byte("y")); err == nil {
 		t.Fatal("want close-temp error")

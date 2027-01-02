@@ -215,6 +215,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(observability.NewCmd(observability.Deps{
 		Version: Version,
 		JSON:    func() bool { return Flags.JSON },
+		DryRun:  func() bool { return Flags.DryRun },
 	}))
 	root.AddCommand(withReviewAdmin(NewReviewCmd()))
 	root.AddCommand(NewSyncCmd())

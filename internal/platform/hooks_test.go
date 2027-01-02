@@ -844,7 +844,7 @@ func assertRequiredOnCodexErrors(t *testing.T, spec HookSpec) {
 // assertWhenMaps validates a single mapper result against the expected
 // vendor event name. Empty expected string means the mapper must return
 // ok=false (fall-through per D2).
-func assertWhenMaps(t *testing.T, platform string, gotName string, gotOK bool, expected string) {
+func assertWhenMaps(t *testing.T, platform, gotName string, gotOK bool, expected string) {
 	t.Helper()
 	if expected == "" {
 		if gotOK {

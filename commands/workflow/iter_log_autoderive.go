@@ -54,7 +54,7 @@ func NextIterationNumber(iterLogDir string) (int, error) {
 		}
 		return 0, fmt.Errorf("scoring next iteration: read %s: %w", iterLogDir, err)
 	}
-	max := 0
+	highest := 0
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -69,11 +69,11 @@ func NextIterationNumber(iterLogDir string) (int, error) {
 			// treat as a corrupt name and skip, do not fail the whole scan.
 			continue
 		}
-		if n > max {
-			max = n
+		if n > highest {
+			highest = n
 		}
 	}
-	return max + 1, nil
+	return highest + 1, nil
 }
 
 // DefaultIterationRole returns the role close-task uses by default when no

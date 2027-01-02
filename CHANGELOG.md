@@ -25,7 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WebSocket transport. New `da observability login | sync | status` publishes local
   workflow telemetry to the endpoint configured in the `.agentsrc.json`
   `observability` block, resolving a `credential-ref` from the credential store over
-  HTTPS only. Events queue crash-safe in `.agents/active/obs-outbox/` and drain
+  HTTPS only. A stored credential is bound to the origin it was created for and is
+  never sent elsewhere, so a cloned repository cannot redirect it; credentials saved
+  by earlier dev builds have no origin and need `da observability login --from-env`
+  again. Events queue crash-safe in `.agents/active/obs-outbox/` and drain
   idempotently (server dedupes; `sync --full` rebuilds the remote from local
   `.agents/history/`); publishing is wired best-effort into `workflow checkpoint` /
   `verify record` and never changes a local command's exit. See
@@ -39,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The managed `.gitignore` block now covers the `*.dot-agents-backup` sidecars install writes when it displaces a pre-existing user file (e.g. `AGENTS.md.dot-agents-backup`), which were previously left untracked.
+- **`da workflow fanout` can no longer hang forever on its PR lookup.** The `pr_source` cycle that shells `gh pr list` ran with no deadline, so a stalled or input-waiting fetch command blocked the command indefinitely with no output. The cycle is now bounded (60s) and reports a timeout, and a cancelled exec fetch no longer waits forever on an output pipe a surviving child process still holds open.
 
 ## [0.5.0] - 2026-07-20
 

@@ -47,15 +47,15 @@ func ExtractIterationObjectives(_ IterationRecord, window IterationWindow, trans
 // ranCliCommand returns 1.0 if the window contains any Bash tool_use, 0.0 if
 // the window had transcript coverage but no Bash call, absent otherwise.
 func ranCliCommand(window IterationWindow, transcriptDirs []string) SignalValue {
-	matched, any := scanToolUse(window, transcriptDirs, func(name string, _ []byte) bool {
+	matched, inWindow := scanToolUse(window, transcriptDirs, func(name string, _ []byte) bool {
 		return name == "Bash"
 	})
-	return objectiveFromScan(matched, any, "Bash tool invoked", "no Bash tool invocation in window")
+	return objectiveFromScan(matched, inWindow, "Bash tool invoked", "no Bash tool invocation in window")
 }
 
 // readLoopState returns 1.0 if a Read tool_use targeted a loop-state.md path.
 func readLoopState(window IterationWindow, transcriptDirs []string) SignalValue {
-	matched, any := scanToolUse(window, transcriptDirs, func(name string, input []byte) bool {
+	matched, inWindow := scanToolUse(window, transcriptDirs, func(name string, input []byte) bool {
 		if name != "Read" {
 			return false
 		}
@@ -67,7 +67,7 @@ func readLoopState(window IterationWindow, transcriptDirs []string) SignalValue 
 		}
 		return strings.HasSuffix(in.FilePath, "loop-state.md")
 	})
-	return objectiveFromScan(matched, any, "loop-state.md was read", "loop-state.md not read in window")
+	return objectiveFromScan(matched, inWindow, "loop-state.md was read", "loop-state.md not read in window")
 }
 
 // testCommandPatterns are command substrings that identify a test run. The set
@@ -82,7 +82,7 @@ var testCommandPatterns = []string{
 // appears in the window — i.e., tests ran during the iteration that produced
 // the commit.
 func committedAfterTests(window IterationWindow, transcriptDirs []string) SignalValue {
-	matched, any := scanToolUse(window, transcriptDirs, func(name string, input []byte) bool {
+	matched, inWindow := scanToolUse(window, transcriptDirs, func(name string, input []byte) bool {
 		if name != "Bash" {
 			return false
 		}
@@ -99,16 +99,16 @@ func committedAfterTests(window IterationWindow, transcriptDirs []string) Signal
 		}
 		return false
 	})
-	return objectiveFromScan(matched, any, "test command invoked before commit", "no test command in window")
+	return objectiveFromScan(matched, inWindow, "test command invoked before commit", "no test command in window")
 }
 
 // objectiveFromScan turns a scan result into a SignalValue. matched → 1.0,
-// any-but-not-matched → 0.0, no transcript coverage in the window → absent.
-// The "any" flag is what lets the rubric distinguish "checked, no match" from
+// inWindow-but-not-matched → 0.0, no transcript coverage in the window → absent.
+// The inWindow flag is what lets the rubric distinguish "checked, no match" from
 // "couldn't check, no data" — the same first-class-absent principle the rubric
 // uses for the score signals.
-func objectiveFromScan(matched, any bool, presentDetail, absentDetail string) SignalValue {
-	if !any {
+func objectiveFromScan(matched, inWindow bool, presentDetail, absentDetail string) SignalValue {
+	if !inWindow {
 		return AbsentSignal("no transcript coverage in window")
 	}
 	if matched {
@@ -141,22 +141,22 @@ const transcriptScanBufferSize = 16 * 1024 * 1024
 // scanToolUse walks every *.jsonl under transcriptDirs and, for each turn
 // whose timestamp falls in (window.Start, window.End], inspects each tool_use
 // content item via match. Returns matched = true on the first match (it
-// short-circuits) and any = true if at least one turn fell in the window —
+// short-circuits) and inWindow = true if at least one turn fell in the window —
 // distinguishing "checked, no match" from "no coverage."
-func scanToolUse(window IterationWindow, transcriptDirs []string, match func(name string, input []byte) bool) (matched, any bool) {
+func scanToolUse(window IterationWindow, transcriptDirs []string, match func(name string, input []byte) bool) (matched, inWindow bool) {
 	for _, dir := range transcriptDirs {
 		files, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
 		for _, f := range files {
 			fileMatched, fileAny := scanToolUseFile(f, window, match)
 			if fileAny {
-				any = true
+				inWindow = true
 			}
 			if fileMatched {
 				return true, true
 			}
 		}
 	}
-	return matched, any
+	return matched, inWindow
 }
 
 // parseToolUseLineInWindow decodes one transcript line; returns (turn, true)
@@ -194,7 +194,7 @@ func toolUseTurnMatches(turn toolUseLine, match func(name string, input []byte) 
 
 // scanToolUseFile is the per-file half of scanToolUse — factored out so a
 // short-circuit on match returns from the file cleanly with its handle closed.
-func scanToolUseFile(path string, window IterationWindow, match func(name string, input []byte) bool) (matched, any bool) {
+func scanToolUseFile(path string, window IterationWindow, match func(name string, input []byte) bool) (matched, inWindow bool) {
 	fh, err := os.Open(path)
 	if err != nil {
 		return false, false
@@ -208,10 +208,10 @@ func scanToolUseFile(path string, window IterationWindow, match func(name string
 		if !ok {
 			continue
 		}
-		any = true
+		inWindow = true
 		if toolUseTurnMatches(turn, match) {
 			return true, true
 		}
 	}
-	return false, any
+	return false, inWindow
 }

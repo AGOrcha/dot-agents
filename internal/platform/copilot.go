@@ -349,7 +349,7 @@ func (c *copilot) createClaudeCompatLinks(project, repoPath, agentsHome string, 
 // through into emitLegacyProjectHookFiles and re-emit those same bundles via
 // the unfiltered ListHookSpecs fanout.
 func (c *copilot) createProjectHookFiles(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
-	hooksDir := filepath.Join(repoPath, copilotGitHubDir, "hooks")
+	hooksDir := filepath.Join(repoPath, copilotGitHubDir, copilotHooksDir)
 	canonicalSpecs, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), nil, "global", project)
 	if err != nil {
 		return err
@@ -534,7 +534,7 @@ func (c *copilot) removeAgentLinks(project, repoPath, agentsHome string) error {
 }
 
 func (c *copilot) removeHookLinks(project, repoPath, agentsHome string) error {
-	hooksDir := filepath.Join(repoPath, copilotGitHubDir, "hooks")
+	hooksDir := filepath.Join(repoPath, copilotGitHubDir, copilotHooksDir)
 	canonicalSpecs, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), removalHookSelection, "global", project)
 	if err == nil && len(canonicalSpecs) > 0 {
 		_ = removeManagedRenderedHookFanout(c.io, canonicalSpecs, hooksDir, renderCopilotHookFile)
@@ -712,7 +712,7 @@ func (c *copilot) CountLinks(_, repoPath, _ string) (ok, broken int) {
 	})
 	addManagedDirCounts(&ok, &broken, []string{
 		filepath.Join(repoPath, copilotGitHubDir, "agents"),
-		filepath.Join(repoPath, copilotGitHubDir, "hooks"),
+		filepath.Join(repoPath, copilotGitHubDir, copilotHooksDir),
 		filepath.Join(repoPath, copilotAgentsDir, "skills"),
 	})
 	return ok, broken

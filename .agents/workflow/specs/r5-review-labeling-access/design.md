@@ -28,6 +28,8 @@ R1 scores runs from telemetry; R2 surfaces those scores. Neither lets a human re
 
 ### D5.1 — Labels live next to scores, as YAML sidecars
 
+> To be replaced by draft [multi-node-observability D1–D2](../multi-node-observability/design.md): labels become events keyed by iteration ID, because iteration numbers can repeat.
+
 Labels are persisted as `iter-N.labels.yaml` sidecars in the same iter-log directory as the score sidecars R1 already writes. Multi-label is append-on-edit (no destructive overwrite).
 
 **Why:** the existing telemetry pipeline already reads from this directory. A new signal extractor can pick up labels without an out-of-band store. A SQLite mirror can be added later inside R3 if query patterns demand it.

@@ -449,8 +449,8 @@ func (f fakeDirEntry) Info() (fs.FileInfo, error) { return f.info, f.infoErr }
 // the remaining entries still ingest.
 func TestCollectPendingSkipsVanishedEntry(t *testing.T) {
 	env := newTestEnv(t)
-	real := env.writeIter(t, 2)
-	info, err := os.Stat(real)
+	iterPath := env.writeIter(t, 2)
+	info, err := os.Stat(iterPath)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -73,6 +73,37 @@ func claudeAndCodex(t *testing.T) []platform.Platform {
 	return out
 }
 
+// assertManagedBlockEntries asserts the managed block in got lists every entry
+// in want, and that the committed contract files are never ignored.
+func assertManagedBlockEntries(t *testing.T, got string, want []string) {
+	t.Helper()
+	for _, entry := range want {
+		if !strings.Contains(got, "\n"+entry+"\n") {
+			t.Errorf("managed block missing %q:\n%s", entry, got)
+		}
+	}
+	for _, forbidden := range []string{".agentsrc.json", ".agentsrc.lock"} {
+		if strings.Contains(got, "\n"+forbidden+"\n") {
+			t.Errorf("%q must never be ignored:\n%s", forbidden, got)
+		}
+	}
+}
+
+// runManagedGitignore runs MaintainManagedGitignore over dir with no
+// pre-resolved snapshot (exercising the read-only resolve fallback), asserts
+// the status line, and returns the resulting .gitignore content.
+func runManagedGitignore(t *testing.T, dir, wantMsg string) string {
+	t.Helper()
+	msg, err := MaintainManagedGitignore(dir, claudeAndCodex(t), nil)
+	if err != nil {
+		t.Fatalf("MaintainManagedGitignore: %v", err)
+	}
+	if msg != wantMsg {
+		t.Errorf("status line = %q, want %q", msg, wantMsg)
+	}
+	return readProjectGitignore(t, dir)
+}
+
 func TestMaintainManagedGitignore_KnobStates(t *testing.T) {
 	boolPtr := func(b bool) *bool { return &b }
 
@@ -115,15 +146,7 @@ func TestMaintainManagedGitignore_KnobStates(t *testing.T) {
 			dir := t.TempDir()
 			tc.setupManifest(t, dir)
 
-			msg, err := MaintainManagedGitignore(dir, claudeAndCodex(t), nil)
-			if err != nil {
-				t.Fatalf("MaintainManagedGitignore: %v", err)
-			}
-			if msg != tc.wantMsg {
-				t.Errorf("status line = %q, want %q", msg, tc.wantMsg)
-			}
-
-			got := readProjectGitignore(t, dir)
+			got := runManagedGitignore(t, dir, tc.wantMsg)
 			hasBlock := strings.Contains(got, managedBegin)
 			if hasBlock != tc.wantBlock {
 				t.Fatalf("block present = %v, want %v:\n%s", hasBlock, tc.wantBlock, got)
@@ -132,18 +155,9 @@ func TestMaintainManagedGitignore_KnobStates(t *testing.T) {
 				return
 			}
 			// The block must carry the projected outputs of the platforms it
-			// was given, plus the unconditional backup/overlay entries.
-			for _, want := range []string{".claude/", ".mcp.json", "AGENTS.md", ".codex/", "*.dot-agents-backup", ".agentsrc.local.json"} {
-				if !strings.Contains(got, "\n"+want+"\n") {
-					t.Errorf("managed block missing %q:\n%s", want, got)
-				}
-			}
-			// The committed contract must stay tracked.
-			for _, forbidden := range []string{".agentsrc.json", ".agentsrc.lock"} {
-				if strings.Contains(got, "\n"+forbidden+"\n") {
-					t.Errorf("%q must never be ignored:\n%s", forbidden, got)
-				}
-			}
+			// was given, plus the unconditional backup/overlay entries, and the
+			// committed contract must stay tracked.
+			assertManagedBlockEntries(t, got, []string{".claude/", ".mcp.json", "AGENTS.md", ".codex/", "*.dot-agents-backup", ".agentsrc.local.json"})
 		})
 	}
 }
@@ -450,14 +464,7 @@ func TestRunInstall_MaintainsManagedGitignore(t *testing.T) {
 			if !tc.wantBlock {
 				return
 			}
-			for _, want := range []string{"*.dot-agents-backup", ".agentsrc.local.json"} {
-				if !strings.Contains(got, "\n"+want+"\n") {
-					t.Errorf("managed block missing %q:\n%s", want, got)
-				}
-			}
-			if strings.Contains(got, "\n.agentsrc.json\n") || strings.Contains(got, "\n.agentsrc.lock\n") {
-				t.Errorf("committed contract must stay tracked:\n%s", got)
-			}
+			assertManagedBlockEntries(t, got, []string{"*.dot-agents-backup", ".agentsrc.local.json"})
 		})
 	}
 }

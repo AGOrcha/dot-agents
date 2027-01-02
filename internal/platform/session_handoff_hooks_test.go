@@ -24,7 +24,7 @@ const (
 
 // installSessionHandoffSpecs materializes the embedded global bundles into a
 // temp agents home and returns the loaded snapshot + recover specs.
-func installSessionHandoffSpecs(t *testing.T) (snapshot, recover HookSpec) {
+func installSessionHandoffSpecs(t *testing.T) (snapshot, restore HookSpec) {
 	t.Helper()
 	tmp := t.TempDir()
 	globalRoot := filepath.Join(tmp, "hooks", "global")
@@ -58,7 +58,7 @@ func installSessionHandoffSpecs(t *testing.T) (snapshot, recover HookSpec) {
 // with no matcher; recover fires on session_start narrowed to the `compact`
 // source; both carry a relative ./*.sh command resolving under the bundle dir.
 func TestSessionHandoffBundlesLoadAsCanonicalSpecs(t *testing.T) {
-	snapshot, recover := installSessionHandoffSpecs(t)
+	snapshot, restore := installSessionHandoffSpecs(t)
 
 	if snapshot.SourceKind != HookSourceCanonicalBundle {
 		t.Errorf("snapshot SourceKind = %q, want canonical bundle", snapshot.SourceKind)
@@ -76,16 +76,16 @@ func TestSessionHandoffBundlesLoadAsCanonicalSpecs(t *testing.T) {
 		t.Errorf("snapshot resolved command = %q, want suffix %s/snapshot.sh", got, sessionHandoffSnapshotBundle)
 	}
 
-	if recover.When != "session_start" {
-		t.Errorf("recover when = %q, want session_start", recover.When)
+	if restore.When != "session_start" {
+		t.Errorf("recover when = %q, want session_start", restore.When)
 	}
-	if recover.MatchExpression != "compact" {
-		t.Errorf("recover match expression = %q, want compact (SessionStart source)", recover.MatchExpression)
+	if restore.MatchExpression != "compact" {
+		t.Errorf("recover match expression = %q, want compact (SessionStart source)", restore.MatchExpression)
 	}
-	if recover.Command != "./recover.sh" {
-		t.Errorf("recover command = %q, want ./recover.sh", recover.Command)
+	if restore.Command != "./recover.sh" {
+		t.Errorf("recover command = %q, want ./recover.sh", restore.Command)
 	}
-	if got := ResolveHookCommand(recover); !strings.HasSuffix(got, filepath.Join(sessionHandoffRecoverBundle, "recover.sh")) {
+	if got := ResolveHookCommand(restore); !strings.HasSuffix(got, filepath.Join(sessionHandoffRecoverBundle, "recover.sh")) {
 		t.Errorf("recover resolved command = %q, want suffix %s/recover.sh", got, sessionHandoffRecoverBundle)
 	}
 }
@@ -96,7 +96,7 @@ func TestSessionHandoffBundlesLoadAsCanonicalSpecs(t *testing.T) {
 // surface documents the `compact` start source. Other platforms stay
 // unaffected.
 func TestSessionHandoffBundlesEnabledPlatforms(t *testing.T) {
-	snapshot, recover := installSessionHandoffSpecs(t)
+	snapshot, restore := installSessionHandoffSpecs(t)
 
 	cases := []struct {
 		spec     HookSpec
@@ -107,10 +107,10 @@ func TestSessionHandoffBundlesEnabledPlatforms(t *testing.T) {
 		{snapshot, "codex", true},
 		{snapshot, "cursor", true},
 		{snapshot, "copilot", false},
-		{recover, "claude", true},
-		{recover, "codex", true},
-		{recover, "cursor", false},
-		{recover, "copilot", false},
+		{restore, "claude", true},
+		{restore, "codex", true},
+		{restore, "cursor", false},
+		{restore, "copilot", false},
 	}
 	for _, tc := range cases {
 		if got := hookEnabledOnPlatform(tc.spec, tc.platform); got != tc.want {
@@ -123,16 +123,16 @@ func TestSessionHandoffBundlesEnabledPlatforms(t *testing.T) {
 // snapshot lands under PreCompact (matcher "*"), recover under SessionStart
 // narrowed to the `compact` source, each pointing at the resolved script path.
 func TestSessionHandoffBundlesRenderForClaude(t *testing.T) {
-	snapshot, recover := installSessionHandoffSpecs(t)
+	snapshot, restore := installSessionHandoffSpecs(t)
 
 	assertClaudeSettingsRenders(t, []HookSpec{snapshot}, map[string]string{
 		"hooks.PreCompact.0.matcher":         "*",
 		"hooks.PreCompact.0.hooks.0.type":    "command",
 		"hooks.PreCompact.0.hooks.0.command": ResolveHookCommand(snapshot),
 	})
-	assertClaudeSettingsRenders(t, []HookSpec{recover}, map[string]string{
+	assertClaudeSettingsRenders(t, []HookSpec{restore}, map[string]string{
 		"hooks.SessionStart.0.matcher":         "compact",
-		"hooks.SessionStart.0.hooks.0.command": ResolveHookCommand(recover),
+		"hooks.SessionStart.0.hooks.0.command": ResolveHookCommand(restore),
 	})
 }
 
@@ -141,14 +141,14 @@ func TestSessionHandoffBundlesRenderForClaude(t *testing.T) {
 // snapshot keeps the canonical "*" fallback and recover keeps the `compact`
 // source narrowing.
 func TestSessionHandoffBundlesRenderForCodex(t *testing.T) {
-	snapshot, recover := installSessionHandoffSpecs(t)
+	snapshot, restore := installSessionHandoffSpecs(t)
 
 	assertCodexConfigRenders(t, []HookSpec{snapshot}, map[string]string{
 		"hooks.PreCompact.0.matcher":         "*",
 		"hooks.PreCompact.0.hooks.0.command": ResolveHookCommand(snapshot),
 	})
-	assertCodexConfigRenders(t, []HookSpec{recover}, map[string]string{
+	assertCodexConfigRenders(t, []HookSpec{restore}, map[string]string{
 		"hooks.SessionStart.0.matcher":         "compact",
-		"hooks.SessionStart.0.hooks.0.command": ResolveHookCommand(recover),
+		"hooks.SessionStart.0.hooks.0.command": ResolveHookCommand(restore),
 	})
 }

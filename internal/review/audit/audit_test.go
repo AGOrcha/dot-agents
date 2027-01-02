@@ -430,10 +430,14 @@ func TestVerifyEmptyAndValidChain(t *testing.T) {
 	}
 }
 
+// seedTime stamps seedLog's records. A test that appends to a seeded log must
+// use the same year: the log rotates to a new file when the year changes.
+var seedTime = time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+
 // seedLog appends n valid records stamped in the same year and returns the log.
 func seedLog(t *testing.T, l *Log, n int) {
 	t.Helper()
-	ts := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	ts := seedTime
 	for i := 0; i < n; i++ {
 		if _, err := l.Append(sampleEvent(ts.Add(time.Duration(i) * time.Minute))); err != nil {
 			t.Fatalf("seed append %d: %v", i, err)
@@ -584,7 +588,7 @@ func TestAppendWriteHeadError(t *testing.T) {
 	origHead := writeHeadFile
 	boom := errors.New("head")
 	writeHeadFile = func(string, []byte) error { return boom }
-	if _, err := l.Append(sampleEvent(time.Now().UTC())); err == nil || !strings.Contains(err.Error(), "write head") {
+	if _, err := l.Append(sampleEvent(seedTime)); err == nil || !strings.Contains(err.Error(), "write head") {
 		t.Fatalf("got %v, want write head", err)
 	}
 
@@ -615,7 +619,7 @@ func TestAppendWriteHeadError(t *testing.T) {
 
 	// The next successful Append heals the anchor.
 	writeHeadFile = origHead
-	if _, err := l.Append(sampleEvent(time.Now().UTC())); err != nil {
+	if _, err := l.Append(sampleEvent(seedTime)); err != nil {
 		t.Fatal(err)
 	}
 	res, err = l.Verify()
@@ -637,7 +641,7 @@ func TestRepairHeadHealsTornAppend(t *testing.T) {
 	origHead := writeHeadFile
 	boom := errors.New("head")
 	writeHeadFile = func(string, []byte) error { return boom }
-	if _, err := l.Append(sampleEvent(time.Now().UTC())); err == nil {
+	if _, err := l.Append(sampleEvent(seedTime)); err == nil {
 		t.Fatal("expected torn append")
 	}
 	writeHeadFile = origHead

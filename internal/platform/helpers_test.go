@@ -26,7 +26,7 @@ func mustMkdirAllT(t *testing.T, dir string) {
 }
 
 // mustWriteFileT writes a file, fatalling via the testing.T helper.
-func mustWriteFileT(t *testing.T, path string, content string) {
+func mustWriteFileT(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)

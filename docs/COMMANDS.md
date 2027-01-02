@@ -16,6 +16,11 @@ and each section below links to the guide that explains the area in depth. Run
 > persistent but not uniformly honored — see the
 > [Global Flag Contract](GLOBAL_FLAG_CONTRACT.md) for per-command support.
 
+> `--help` is the authority on flag semantics, not this page: every closed-set
+> flag lists its allowed values inline, and every command on the agent loop's
+> critical path carries worked examples. See the
+> [CLI Help Conventions](CLI_HELP_CONVENTIONS.md) for how that text is authored.
+
 ## Project Management
 
 | Command | Description |
@@ -82,6 +87,11 @@ behavior, and it is why there is no per-path policy knob.
 To opt out entirely, set `"gitignore_projections": false` in `.agentsrc.json`.
 The next `install`/`refresh` removes the block (leaving your own ignore rules
 untouched) and stops maintaining it. Omitting the key means enabled.
+
+The knob is read from this project's own flat `.agentsrc.json`, not the
+resolved/extended effective config — there is no resolution round-trip before
+the check. This is deliberate: it means a broken or missing `extends` layer
+can never silently turn the block off underneath you.
 
 ## Worktrees
 
@@ -293,8 +303,8 @@ drain idempotently, so a publish failure never changes a local command's result.
 | Command | Description |
 |---------|-------------|
 | `observability status` | Report the configured endpoint's reachability + authentication (resolves the credential-ref; refuses a non-HTTPS endpoint before resolving) |
-| `observability sync` | Drain the observability outbox to the endpoint (server dedupes); `--full` replays local `.agents/history/` to rebuild the remote read model |
-| `observability login --from-env` | Store the service-token credential (`CF_OBS_CLIENT_ID` / `CF_OBS_CLIENT_SECRET`) in the credential store |
+| `observability sync` | Drain the observability outbox to the endpoint (server dedupes); `--full` replays local `.agents/history/` to rebuild the remote read model; `--dry-run` counts what would be sent without sending it |
+| `observability login --from-env` | Store the service-token credential (`CF_OBS_CLIENT_ID` / `CF_OBS_CLIENT_SECRET`) in the credential store, bound to the configured endpoint's origin; it is never sent to any other origin |
 
 Publishing is wired best-effort into `workflow checkpoint` / `verify record`. See
 [cf-access-bootstrap.md](cf-access-bootstrap.md) for the Cloudflare Access apps and
