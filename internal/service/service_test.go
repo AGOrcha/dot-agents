@@ -200,7 +200,6 @@ func TestRunLifecycle(t *testing.T) {
 // TestRunCatchesUpOnStart scores an iteration that was written before the
 // service started, with no further write to wake the watcher.
 func TestRunCatchesUpOnStart(t *testing.T) {
-	skipNoControlPlane(t)
 	repo := gitRepo(t)
 	iterDir := filepath.Join(repo, ".agents", "active", "iteration-log")
 	if err := os.MkdirAll(iterDir, 0o755); err != nil {
