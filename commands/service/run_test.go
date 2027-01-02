@@ -664,7 +664,6 @@ func TestRun_DetachPassesResolvedValuesToTheChild(t *testing.T) {
 		"service run",
 		"--" + controlSocketFlag + " " + filepath.Join(active, svc.ControlSocketName),
 		"--addr 127.0.0.1:0",
-		"--iter-log-dir " + filepath.Join(active, iterLogDirName),
 		"--" + repoDirFlag + " " + dir,
 		"--" + pidFileFlag + " " + filepath.Join(active, pidFileName),
 		"--rescore-interval 2m0s",

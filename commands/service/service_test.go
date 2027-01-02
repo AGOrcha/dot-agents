@@ -75,7 +75,7 @@ func TestNewCmd_RunFlagSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"addr", controlSocketFlag, "iter-log-dir", repoDirFlag, "rescore-interval", "task", "detach", pidFileFlag} {
+	for _, name := range []string{"addr", controlSocketFlag, repoDirFlag, "rescore-interval", "task", "detach", pidFileFlag} {
 		if run.Flags().Lookup(name) == nil {
 			t.Errorf("run is missing --%s", name)
 		}
