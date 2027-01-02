@@ -45,6 +45,7 @@ type httpDoer interface {
 type Deps struct {
 	Version string
 	JSON    func() bool
+	DryRun  func() bool
 
 	getwd       func() (string, error)
 	loadConfig  func(string) (*cfg.AgentsRC, error)
@@ -85,6 +86,8 @@ func (d Deps) withDefaults() Deps {
 }
 
 func (d Deps) jsonOutput() bool { return d.JSON != nil && d.JSON() }
+
+func (d Deps) dryRun() bool { return d.DryRun != nil && d.DryRun() }
 
 func openCredentialStore() (credentialStore, error) {
 	path, err := credstore.DefaultPath()
@@ -288,7 +291,7 @@ func newSyncCmd(deps Deps) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("resolve current directory: %w", err)
 			}
-			report, syncErr := syncProject(cmd.Context(), cwd, deps, syncOptions{Explicit: true, Full: full})
+			report, syncErr := syncProject(cmd.Context(), cwd, deps, syncOptions{Explicit: true, Full: full, DryRun: deps.dryRun()})
 			if err := writeSyncReport(cmd.OutOrStdout(), report, deps.jsonOutput()); err != nil {
 				return err
 			}
@@ -317,6 +320,11 @@ func writeSyncReport(out io.Writer, report SyncReport, jsonOut bool) error {
 		enc := json.NewEncoder(out)
 		enc.SetEscapeHTML(false)
 		return enc.Encode(report)
+	}
+	if report.DryRun {
+		_, err := fmt.Fprintf(out, "observability sync (dry run, nothing sent): queued=%d history=%d invalid=%d\n",
+			report.Queued, report.History, report.Quarantined)
+		return err
 	}
 	_, err := fmt.Fprintf(out, "observability sync: accepted=%d deduped=%d retained=%d quarantined=%d\n",
 		report.Accepted, report.Deduped, report.Retained, report.Quarantined)
