@@ -36,6 +36,60 @@ env:
   GO_TEST_FLAGS: -race -count=1 -timeout=600s
 
 jobs:
+  # ── PR path gate ─────────────────────────────────────────────────────────
+  # On pull_request, decide once whether the change set can reach Go at all.
+  # When it cannot, the three Go jobs below (`test`, `crg-parity-gate`,
+  # `release-packaging`) are skipped and `coverage-gate` runs its
+  # dashboard/obs/Sonar half only. Pushes to master always run everything.
+  #
+  # The decision is an ALLOWLIST of paths proven not to feed Go — never "no
+  # *.go file changed". scripts/ci-go-relevant.sh carries the allowlist and the
+  # evidence for each entry; anything else (an unknown path, this workflow, the
+  # detection script, an empty diff, any git failure) decides `true`.
+  # scripts/ci-go-relevant.test.sh is its self-test.
+  go-relevance:
+    name: Detect Go-relevant changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      go: ${{ steps.detect.outputs.go }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Full history so the PR's merge base is reachable. blob:none and a
+          # scripts-only sparse checkout keep that cheap: the decision reads
+          # tree entries, never file contents.
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: scripts
+
+      - name: Detect Go-relevant paths
+        id: detect
+        env:
+          GH_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          if [ "${GH_EVENT_NAME}" = "pull_request" ]; then
+            if ! go="$(bash scripts/ci-go-relevant.sh "${PR_BASE_SHA}" "${PR_HEAD_SHA}")"; then
+              go=true
+              echo "ci-go-relevant: detection failed; running the full suite" >&2
+            fi
+          else
+            go=true
+            echo "ci-go-relevant: go=true (${GH_EVENT_NAME} is not a pull_request)" >&2
+          fi
+          # Anything but a clean verdict is a detection bug: run everything.
+          case "${go}" in
+            true | false) ;;
+            *) go=true ;;
+          esac
+          echo "go=${go}" >> "$GITHUB_OUTPUT"
+          echo "Go jobs (test, crg-parity-gate, release-packaging) run: \`${go}\`" >> "$GITHUB_STEP_SUMMARY"
+
   lint-workflows:
     name: Lint Workflows
     runs-on: ubuntu-latest
@@ -119,6 +173,8 @@ jobs:
   crg-parity-gate:
     name: CRG parity gate (decommission soak signal)
     runs-on: ubuntu-latest
+    needs: go-relevance
+    if: needs.go-relevance.outputs.go == 'true'
     permissions:
       contents: read
     steps:
@@ -136,12 +192,15 @@ jobs:
   test:
     name: Test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # No `needs:` — lint-workflows is a ~10s job whose only output is a
-    # pass/fail signal, so gating the 7-minute matrix behind it added its
-    # duration plus a second round of runner scheduling to every PR's
-    # critical path without changing the outcome: an actionlint failure
-    # still fails the run because the workflow is not green until every
-    # job is green.
+    # The only `needs:` is the path gate, whose verdict this job cannot run
+    # without. lint-workflows is deliberately NOT a dependency: it is a ~10s
+    # job whose only output is a pass/fail signal, so gating the 7-minute
+    # matrix behind it added its duration plus a second round of runner
+    # scheduling to every PR's critical path without changing the outcome —
+    # an actionlint failure still fails the run because the workflow is not
+    # green until every job is green.
+    needs: go-relevance
+    if: needs.go-relevance.outputs.go == 'true'
     # SMOKE_HOME / SMOKE_AGENTS_HOME / DA_BIN are set by the "Configure smoke
     # environment" step so the paths are bash-normalized (cygpath on Windows)
     # and the binary name carries the .exe suffix on Windows.
@@ -612,8 +671,14 @@ jobs:
   release-packaging:
     name: Release packaging (GoReleaser snapshot)
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    needs: go-relevance
+    # The release archive carries the Go binary plus README.md and LICENSE
+    # (.goreleaser.yaml `archives.files`), and the build hooks run
+    # scripts/sign-*.sh — none of those paths are on the allowlist, so a change
+    # to any of them still runs this job. docs/ and web/ ship in nothing:
+    # auto-release.yml builds no dashboard assets, and the embedded
+    # internal/dashboard/server/dist placeholder lives under internal/.
+    if: needs.go-relevance.outputs.go == 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -655,7 +720,17 @@ jobs:
   coverage-gate:
     name: Coverage gate (merged multi-OS)
     runs-on: ubuntu-latest
-    needs: test
+    needs: [go-relevance, test]
+    # Runs on BOTH lanes: after a green `test`, and when `test` was skipped
+    # because the change set cannot reach Go — a docs/web PR must still get the
+    # dashboard + obs vitest runs, the Sonar scan and the zero-new-issues gate.
+    # It must NOT run when `test` actually failed or was cancelled, so the
+    # skipped lane is accepted only together with a `false` verdict.
+    if: >-
+      ${{ !cancelled()
+      && needs.go-relevance.result == 'success'
+      && (needs.test.result == 'success'
+      || (needs.test.result == 'skipped' && needs.go-relevance.outputs.go == 'false')) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -665,7 +740,13 @@ jobs:
           # "shallow clone detected" warning fixed in #22.
           fetch-depth: 0
 
+      # ── Go-only steps ────────────────────────────────────────────────────
+      # Skipped when `test` did not run. Without coverage.out the Sonar scan
+      # simply reports no Go coverage data (sonar.go.coverage.reportPaths is a
+      # warning when the file is absent) — and a change set that cannot reach
+      # Go adds no Go lines to the new-code period either way.
       - name: Set up Go
+        if: needs.go-relevance.outputs.go == 'true'
         uses: actions/setup-go@v7
         with:
           go-version: '1.26.x'
@@ -673,15 +754,18 @@ jobs:
       - name: Install gocovmerge
         # Pinned to a commit (gocovmerge has no semver tags) for a
         # reproducible, supply-chain-stable install (Sonar S8545).
+        if: needs.go-relevance.outputs.go == 'true'
         run: go install github.com/wadey/gocovmerge@b5bfa59ec0adc420475f97f89b58045c721d761c
 
       - name: Download coverage profiles (all OS)
+        if: needs.go-relevance.outputs.go == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: coverage-*
           path: covprofiles
 
       - name: Merge multi-OS coverage profiles
+        if: needs.go-relevance.outputs.go == 'true'
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -790,6 +874,7 @@ jobs:
       # Its narrower exceptions set prevents newly grandfathered target-debt
       # files from regressing below the floor that was enforced before #391.
       - name: Coverage floor (95% compatibility ratchet)
+        if: needs.go-relevance.outputs.go == 'true'
         env:
           COVERAGE_FILE: coverage.out
           COVERAGE_THRESHOLD: '95'
@@ -809,6 +894,7 @@ jobs:
       # entries — enforcement only tightens. Per-package stays warn until
       # its own baseline (cg5) is worked (separate from the per-file tail).
       - name: Coverage target (100% per-file ratchet)
+        if: needs.go-relevance.outputs.go == 'true'
         env:
           COVERAGE_FILE: coverage.out
           COVERAGE_THRESHOLD: '100'
