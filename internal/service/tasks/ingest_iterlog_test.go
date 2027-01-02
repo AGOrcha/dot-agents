@@ -27,9 +27,15 @@ type fakeScorer struct {
 	scored     []int
 	scoreErr   error
 	sidecarErr error
+	// onScore, when set, runs during each Score call so a test can change the
+	// log while a pass is in flight.
+	onScore func(n int)
 }
 
 func (f *fakeScorer) Score(_, _ string, n int) (scoring.Score, scoring.IterationRecord, error) {
+	if f.onScore != nil {
+		f.onScore(n)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.scoreErr != nil {
@@ -191,6 +197,9 @@ func TestNewIterLogIngesterTaskShape(t *testing.T) {
 	if len(trig.Paths) != 1 || trig.Paths[0] != dir {
 		t.Errorf("Trigger paths = %v, want [%s]", trig.Paths, dir)
 	}
+	if !trig.FireOnStart {
+		t.Error("Trigger does not fire on start, so iterations written while the service was down wait for the next write")
+	}
 	if task.Timeout != defaultIngestTimeout {
 		t.Errorf("Timeout = %v, want default %v", task.Timeout, defaultIngestTimeout)
 	}
@@ -269,6 +278,22 @@ func TestRunRestartProcessesOnlyNew(t *testing.T) {
 	restarted := env.newIngester(t) // fresh instance = restarted service
 	if err := restarted.run(t.Context()); err != nil {
 		t.Fatalf("run after restart: %v", err)
+	}
+	wantCalls(t, env.fake, 1, 2)
+}
+
+// An iteration written while a pass is scoring is picked up by that same
+// pass: the scheduler drops the tick it causes, so nothing else would.
+func TestRunPicksUpIterationWrittenDuringPass(t *testing.T) {
+	env := newTestEnv(t)
+	env.writeIter(t, 1)
+	env.fake.onScore = func(n int) {
+		if n == 1 {
+			env.writeIter(t, 2)
+		}
+	}
+	if err := env.ing.run(t.Context()); err != nil {
+		t.Fatalf("run: %v", err)
 	}
 	wantCalls(t, env.fake, 1, 2)
 }

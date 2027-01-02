@@ -95,6 +95,10 @@ type FSNotifyTrigger struct {
 	// Debounce is the quiet period that must elapse after the last raw event
 	// before a coalesced tick is emitted. Zero defaults to 50ms.
 	Debounce time.Duration
+	// FireOnStart emits one tick after the watch is registered, so a task can
+	// pick up changes made while nothing was watching. It goes through the
+	// debounce window, so events arriving right after Start join that tick.
+	FireOnStart bool
 }
 
 // FSNotify is a convenience constructor for an FSNotifyTrigger over one path.
@@ -166,8 +170,12 @@ func (t *FSNotifyTrigger) Start(ctx context.Context) (<-chan time.Time, error) {
 		debounce = defaultDebounce
 	}
 
+	d := &debouncer{window: debounce}
+	if t.FireOnStart {
+		d.arm()
+	}
 	out := make(chan time.Time)
-	go t.watchLoop(ctx, w, &debouncer{window: debounce}, out)
+	go t.watchLoop(ctx, w, d, out)
 	return out, nil
 }
 
