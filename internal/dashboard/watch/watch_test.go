@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -382,6 +383,66 @@ func TestPublishBestEffortPayloadOnCorruptNeighbours(t *testing.T) {
 		t.Errorf("payload = %+v", p)
 	}
 	assertLoggedEventually(t, buf, "unparseable iter record")
+}
+
+// stubReadFile makes the first failures reads of name fail, as Windows does
+// while the file's rename is still completing, and counts every read of it.
+func stubReadFile(t *testing.T, name string, failures int) *atomic.Int32 {
+	t.Helper()
+	var reads atomic.Int32
+	orig := readFile
+	readFile = func(path string) ([]byte, error) {
+		if filepath.Base(path) == name && int(reads.Add(1)) <= failures {
+			return nil, errors.New("file in use by another process")
+		}
+		return orig(path)
+	}
+	t.Cleanup(func() { readFile = orig })
+	return &reads
+}
+
+// A record that cannot be opened yet when its event arrives still publishes
+// its session id: the event is sent only once, so an empty id would leave
+// that session's page stale.
+func TestPublishRetriesTransientReadFailure(t *testing.T) {
+	root := t.TempDir()
+	stubReadFile(t, "iter-5.yaml", 3)
+	pub := newRecordingPublisher()
+	_, fake := startWatcher(t, root, pub)
+
+	writeIterRecord(t, root, 5, "sess-busy")
+	fake.events <- fsEvent(root, "iter-5.yaml", fsnotify.Create)
+
+	ev := pub.waitFor(t, func(e publishedEvent) bool { return e.topic == events.TopicIterationScored })
+	if p := ev.payload.(IterationScored); p.SessionID != "sess-busy" {
+		t.Errorf("SessionID = %q, want sess-busy", p.SessionID)
+	}
+}
+
+// A file that stays unreadable is given up on and logged; the event still
+// goes out. A file that does not exist is never retried.
+func TestPublishGivesUpOnUnreadableRecord(t *testing.T) {
+	root := t.TempDir()
+	reads := stubReadFile(t, "iter-6.yaml", 1000)
+	missing := stubReadFile(t, "iter-6.score.yaml", 0)
+	buf := &syncBuffer{}
+	pub := newRecordingPublisher()
+	_, fake := startWatcher(t, root, pub, WithLogger(slog.New(slog.NewTextHandler(buf, nil))))
+
+	writeIterRecord(t, root, 6, "sess-locked")
+	fake.events <- fsEvent(root, "iter-6.yaml", fsnotify.Create)
+
+	ev := pub.waitFor(t, func(e publishedEvent) bool { return e.topic == events.TopicIterationScored })
+	if p := ev.payload.(IterationScored); p.SessionID != "" || p.Iteration != 6 {
+		t.Errorf("payload = %+v, want iteration 6 without a session id", p)
+	}
+	if got := reads.Load(); got != readAttempts {
+		t.Errorf("unreadable record read %d times, want %d", got, readAttempts)
+	}
+	if got := missing.Load(); got != 1 {
+		t.Errorf("missing score read %d times, want 1", got)
+	}
+	assertLoggedEventually(t, buf, "unreadable file")
 }
 
 // --- poll fallback (OQ3) -------------------------------------------------------------

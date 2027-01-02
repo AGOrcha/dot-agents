@@ -45,6 +45,17 @@ import (
 // even when FSEvents latency eats the fsnotify margin.
 const DefaultPollInterval = time.Second
 
+// A changed file is published once, so its payload reads get a short retry:
+// on Windows a file that was just renamed into place cannot be opened until
+// the writer's rename handle closes, although it already stats fine.
+const (
+	readAttempts   = 10
+	readRetryDelay = 10 * time.Millisecond
+)
+
+// readFile is the seam for payload reads; tests substitute transient failures.
+var readFile = os.ReadFile
+
 // Filename patterns for the three watched artifact families. The record
 // pattern deliberately excludes the *.score.yaml sidecars sharing the iter-
 // prefix (same shapes as the t02 store's patterns).
@@ -411,12 +422,30 @@ func (w *Watcher) publish(root, name string, existed bool) {
 	})
 }
 
+// readArtifact reads one payload source, retrying failures that may be
+// transient. A missing file is an ordinary answer (a record usually appears
+// before its score) and returns at once; any other failure is logged, since
+// the event then goes out without that field.
+func (w *Watcher) readArtifact(path string) ([]byte, error) {
+	for attempt := 1; ; attempt++ {
+		data, err := readFile(path)
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return data, err
+		}
+		if attempt == readAttempts {
+			w.logger.Warn("dashboard/watch: unreadable file for event payload", "path", path, "error", err)
+			return nil, err
+		}
+		time.Sleep(readRetryDelay)
+	}
+}
+
 // readSessionID best-effort resolves iteration n's session id from its
 // iter-N.yaml record (the event schema keys invalidation on session_id, and
 // neither sidecar family carries it for an iteration).
 func (w *Watcher) readSessionID(root string, n int) string {
 	path := filepath.Join(root, "iter-"+strconv.Itoa(n)+".yaml")
-	data, err := os.ReadFile(path)
+	data, err := w.readArtifact(path)
 	if err != nil {
 		return ""
 	}
@@ -432,7 +461,7 @@ func (w *Watcher) readSessionID(root string, n int) string {
 // readSidecarBand best-effort reads iter-N.score.yaml's band so the UI can
 // tint a live tick without an immediate refetch; empty when unavailable.
 func (w *Watcher) readSidecarBand(root string, n int) string {
-	data, err := os.ReadFile(filepath.Join(root, "iter-"+strconv.Itoa(n)+".score.yaml"))
+	data, err := w.readArtifact(filepath.Join(root, "iter-"+strconv.Itoa(n)+".score.yaml"))
 	if err != nil {
 		return ""
 	}
