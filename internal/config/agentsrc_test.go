@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 
@@ -74,9 +73,10 @@ func TestStringsOrBoolMarshalJSON(t *testing.T) {
 	}{
 		{"zero value → false", StringsOrBool{}, "false"},
 		{"All true → true", StringsOrBool{All: true}, "true"},
-		{"All false, empty names → false", StringsOrBool{All: false, Names: []string{}}, "false"},
+		{"declared empty list → []", StringsOrBool{All: false, Names: []string{}}, "[]"},
 		{"names take priority over All=false", StringsOrBool{Names: []string{"a", "b"}}, `["a","b"]`},
 		{"names with All=true still emit array", StringsOrBool{All: true, Names: []string{"x"}}, `["x"]`},
+		{"selection tokens round-trip verbatim", StringsOrBool{Names: []string{SelectionMaskToken, "a", "!b"}}, `["!*","a","!b"]`},
 		{"single name", StringsOrBool{Names: []string{testHookPreToolUse}}, `["PreToolUse"]`},
 	}
 	for _, tc := range cases {
@@ -135,6 +135,10 @@ func TestStringsOrBoolRoundtrip(t *testing.T) {
 		{All: true},
 		{All: false},
 		{Names: []string{"a", "b", "c"}},
+		// A list that declares nothing is NOT the retired `false`: it must
+		// survive a save round trip as `[]`, because "declared and selects
+		// nothing" (what `!*` resolves to) is a real, distinct declaration.
+		{Names: []string{}},
 	}
 	for _, orig := range originals {
 		data, err := json.Marshal(orig)
@@ -151,90 +155,36 @@ func TestStringsOrBoolRoundtrip(t *testing.T) {
 	}
 }
 
-func TestStringsOrBoolIsEnabled(t *testing.T) {
+func TestStringsOrBoolSelectedNames(t *testing.T) {
 	cases := []struct {
-		s    StringsOrBool
-		want bool
+		name string
+		s    *StringsOrBool
+		want []string
 	}{
-		{StringsOrBool{}, false},
-		{StringsOrBool{All: true}, true},
-		{StringsOrBool{All: false}, false},
-		{StringsOrBool{Names: []string{"x"}}, true},
-		{StringsOrBool{Names: []string{}}, false},
+		{"absent key", nil, nil},
+		{"retired bool true", &StringsOrBool{All: true}, nil},
+		{"retired bool false", &StringsOrBool{All: false}, nil},
+		{"declared list", &StringsOrBool{Names: []string{"a"}}, []string{"a"}},
+		{"declared empty list", &StringsOrBool{Names: []string{}}, []string{}},
 	}
 	for _, tc := range cases {
-		if got := tc.s.IsEnabled(); got != tc.want {
-			t.Errorf("IsEnabled(%+v) = %v, want %v", tc.s, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			assertSelectedNames(t, tc.s, tc.want)
+		})
 	}
 }
 
-func TestStringsOrBoolContains(t *testing.T) {
-	allTrue := StringsOrBool{All: true}
-	if !allTrue.Contains("anything") {
-		t.Error("All=true should contain everything")
+// assertSelectedNames keeps the table closure above a one-liner (S3776). The
+// nil-vs-empty distinction is the whole point: nil leaves the projection filter
+// inactive, empty activates it and selects nothing.
+func assertSelectedNames(t *testing.T, s *StringsOrBool, want []string) {
+	t.Helper()
+	got := s.selectedNames()
+	if (got == nil) != (want == nil) {
+		t.Fatalf("selectedNames() = %#v, want %#v (nil-ness must match)", got, want)
 	}
-
-	named := StringsOrBool{Names: []string{"foo", "bar"}}
-	if !named.Contains("foo") {
-		t.Error("should contain foo")
-	}
-	if named.Contains("baz") {
-		t.Error("should not contain baz")
-	}
-
-	empty := StringsOrBool{}
-	if empty.Contains("x") {
-		t.Error("empty should contain nothing")
-	}
-}
-
-func TestStringsOrBoolAdd(t *testing.T) {
-	var s StringsOrBool
-
-	s.Add("alpha")
-	if !s.Contains("alpha") || len(s.Names) != 1 {
-		t.Error("add alpha failed")
-	}
-
-	// Duplicate add is a no-op
-	s.Add("alpha")
-	if len(s.Names) != 1 {
-		t.Error("duplicate add should be no-op")
-	}
-
-	s.Add("beta")
-	if len(s.Names) != 2 {
-		t.Error("expected 2 names")
-	}
-
-	// Add to All=true is a no-op
-	allTrue := StringsOrBool{All: true}
-	allTrue.Add("x")
-	if len(allTrue.Names) != 0 {
-		t.Error("Add on All=true should be no-op")
-	}
-}
-
-func TestStringsOrBoolRemove(t *testing.T) {
-	s := StringsOrBool{Names: []string{"a", "b", "c"}}
-
-	s.Remove("b")
-	if s.Contains("b") || len(s.Names) != 2 {
-		t.Errorf("Remove b failed: %v", s.Names)
-	}
-
-	// Remove non-existent is a no-op
-	s.Remove("z")
-	if len(s.Names) != 2 {
-		t.Error("remove of missing element should be no-op")
-	}
-
-	// Remove on All=true is a no-op
-	allTrue := StringsOrBool{All: true}
-	allTrue.Remove("x")
-	if !allTrue.All {
-		t.Error("Remove on All=true should leave All unchanged")
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("selectedNames() = %#v, want %#v", got, want)
 	}
 }
 
@@ -508,11 +458,15 @@ func TestMergeGenerateAgentsRCPreservesExtraFields(t *testing.T) {
 // TestInstallGenerateOverStaleManifestDropsGlobalOverDeclarations proves
 // install --generate's repo-facing contract: re-generating over an existing
 // on-disk .agentsrc.json that carries pre-fix, over-captured global-scope
-// declarations (skills/agents/rules/hooks/mcp/settings all folding in
-// "global") REPLACES those scan-derived fields with the fresh project-only
-// scan rather than unioning onto the stale set — so a stale committed
-// manifest is cleaned up by the very next `da install --generate`, with no
-// separate prune step needed.
+// declarations REPLACES the SCAN-DERIVED fields (skills/agents/settings) with
+// the fresh project-only scan rather than unioning onto the stale set, so a
+// stale committed manifest is cleaned up by the very next
+// `da install --generate` with no separate prune step.
+//
+// rules/hooks/mcp are the deliberate exception. They are author-owned
+// selection lists now (D12/D13) and the generator no longer produces them, so
+// regeneration must PRESERVE whatever the author committed — including a
+// retired bool, which D16 keeps accepted-with-warning rather than rewriting.
 func TestInstallGenerateOverStaleManifestDropsGlobalOverDeclarations(t *testing.T) {
 	home := agentsHomeFixture(t)
 	t.Setenv("AGENTS_HOME", home)
@@ -543,29 +497,32 @@ func TestInstallGenerateOverStaleManifestDropsGlobalOverDeclarations(t *testing.
 	if !reflect.DeepEqual(out.Agents, []string{"agent-proj"}) {
 		t.Errorf("Agents: got %v, want [agent-proj] (stale global entry must be dropped)", out.Agents)
 	}
-	if !reflect.DeepEqual(out.Rules, []string{"project"}) {
-		t.Errorf("Rules: got %v, want [project] (stale global entry must be dropped)", out.Rules)
+	if !reflect.DeepEqual(out.Rules, []string{"global", "project"}) {
+		t.Errorf("Rules: got %v, want the author's committed list preserved verbatim", out.Rules)
 	}
-	gotMCP := append([]string(nil), sobNames(out.MCP)...)
-	sort.Strings(gotMCP)
-	wantMCP := []string{"server-a", "server-b"}
-	if !reflect.DeepEqual(gotMCP, wantMCP) {
-		t.Errorf("MCP.Names: got %v, want %v (stale global server must be dropped)", gotMCP, wantMCP)
+	if !reflect.DeepEqual(sobNames(out.MCP), []string{"global-mcp-server", "server-a", "server-b"}) {
+		t.Errorf("MCP.Names: got %v, want the author's committed list preserved verbatim", sobNames(out.MCP))
 	}
-	if sobAll(out.MCP) {
-		t.Error("MCP.All should be false after regenerate")
+	if !sobAll(out.Hooks) || sobNames(out.Hooks) != nil {
+		t.Errorf("Hooks: got %+v, want the retired bool form preserved verbatim", out.Hooks)
 	}
-	gotHooks := append([]string(nil), sobNames(out.Hooks)...)
-	sort.Strings(gotHooks)
-	wantHooks := []string{testHookPostToolUse, testHookPreToolUse}
-	if !reflect.DeepEqual(gotHooks, wantHooks) {
-		t.Errorf("Hooks.Names: got %v, want %v (stale All:true must be replaced by the project scan)", gotHooks, wantHooks)
-	}
-	if sobAll(out.Hooks) {
-		t.Error("Hooks.All should be false after regenerate — project scope only has named events")
-	}
+	assertNoAliasing(t, existing, out)
 	if !boolVal(out.Settings) {
 		t.Error("Settings should stay true — driven by the project-scoped cursor.json, not the stale global declaration")
+	}
+}
+
+// assertNoAliasing proves the preserved selection lists are COPIES: mutating
+// the merged manifest must never reach back into the one loaded from disk.
+func assertNoAliasing(t *testing.T, existing, out *AgentsRC) {
+	t.Helper()
+	out.Rules[0] = "mutated"
+	if existing.Rules[0] == "mutated" {
+		t.Error("merged Rules aliases the existing manifest's slice")
+	}
+	out.MCP.Names[0] = "mutated"
+	if existing.MCP.Names[0] == "mutated" {
+		t.Error("merged MCP.Names aliases the existing manifest's slice")
 	}
 }
 
@@ -754,7 +711,18 @@ func TestGenerateAgentsRCAgentsGlobalOnlyNotCaptured(t *testing.T) {
 	}
 }
 
-func TestGenerateAgentsRCRules(t *testing.T) {
+// TestGenerateAgentsRCNeverFabricatesSelectionLists pins the generator half of
+// D12/D16. The fixture home deliberately contains a project-scope rule file, a
+// project-scope settings file declaring hook events, and a project-scope MCP
+// config with two servers — every input the pre-amendment generator turned into
+// a manifest declaration.
+//
+// None of them may produce one now. rules/hooks/mcp are name-selection lists,
+// and declaring one ACTIVATES the filter for that kind; deriving it from a
+// project-scope-only scan would fabricate an operator decision nobody made and
+// de-select every global-scope rule, bundle and server the project never
+// mentioned. Absent is what keeps projection unchanged (R10).
+func TestGenerateAgentsRCNeverFabricatesSelectionLists(t *testing.T) {
 	home := agentsHomeFixture(t)
 	t.Setenv("AGENTS_HOME", home)
 
@@ -763,283 +731,21 @@ func TestGenerateAgentsRCRules(t *testing.T) {
 		t.Fatalf(errFmtGenerateRC, err)
 	}
 
-	// Project-scope only: the global rule file must not appear.
-	if !reflect.DeepEqual(rc.Rules, []string{"project"}) {
-		t.Errorf("Rules: got %v, want [project]", rc.Rules)
-	}
-}
-
-// TestGenerateAgentsRCRulesGlobalOnlyNotCaptured covers a project with NO
-// project-scoped rule file: a global-only rule file must not leak into the
-// generated manifest (it auto-resolves at the user level for every project).
-func TestGenerateAgentsRCRulesGlobalOnlyNotCaptured(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AGENTS_HOME", home)
-
-	globalRules := filepath.Join(home, "rules", "global")
-	if err := os.MkdirAll(globalRules, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(globalRules, "base.md"), []byte("# rule"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-
-	if len(rc.Rules) != 0 {
-		t.Errorf("Rules: got %v, want none (global-only rule must not be captured)", rc.Rules)
-	}
-}
-
-func TestGenerateAgentsRCHooksNamedEvents(t *testing.T) {
-	home := agentsHomeFixture(t)
-	t.Setenv("AGENTS_HOME", home)
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-
-	// Only non-empty event arrays should appear; Notification is empty → excluded
-	got := sobNames(rc.Hooks)
-	sort.Strings(got)
-	want := []string{testHookPostToolUse, testHookPreToolUse}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Hooks.Names: got %v, want %v", got, want)
-	}
-	if sobAll(rc.Hooks) {
-		t.Error("Hooks.All should be false when specific events are listed")
-	}
-}
-
-func TestGenerateAgentsRCHooksNoSettings(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AGENTS_HOME", home)
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-
-	// Nothing detected ⇒ no declaration at all, so the "hooks" key stays out of
-	// the manifest and the layer stack still applies.
-	if rc.Hooks != nil {
-		t.Errorf("Hooks should be absent when no settings file exists, got %+v", rc.Hooks)
-	}
-}
-
-func TestGenerateAgentsRCHooksCanonicalBundlesEnableAll(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AGENTS_HOME", home)
-
-	bundleDir := filepath.Join(home, "hooks", testProject, "session-orient")
-	if err := os.MkdirAll(bundleDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bundleDir, "HOOK.yaml"), []byte("name: session-orient\nwhen: session_start\nrun:\n  command: ./orient.sh\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-	if !sobAll(rc.Hooks) {
-		t.Fatalf("Hooks.All = false, want true when project-scoped canonical hook bundles exist; got %+v", rc.Hooks)
-	}
-	if len(sobNames(rc.Hooks)) != 0 {
-		t.Fatalf("Hooks.Names = %v, want empty when Hooks.All is true", sobNames(rc.Hooks))
-	}
-}
-
-// TestGenerateAgentsRCHooksCanonicalBundlesGlobalOnlyNotCaptured covers a
-// project with NO project-scoped hook bundle: a global-only canonical hook
-// bundle must not leak into the generated manifest.
-func TestGenerateAgentsRCHooksCanonicalBundlesGlobalOnlyNotCaptured(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AGENTS_HOME", home)
-
-	bundleDir := filepath.Join(home, "hooks", "global", "session-orient")
-	if err := os.MkdirAll(bundleDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bundleDir, "HOOK.yaml"), []byte("name: session-orient\nwhen: session_start\nrun:\n  command: ./orient.sh\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
+	if rc.Rules != nil {
+		t.Errorf("Rules: got %v, want absent — a scope token was never a rule name", rc.Rules)
 	}
 	if rc.Hooks != nil {
-		t.Errorf("Hooks: got %+v, want absent (global-only bundle must not be captured)", rc.Hooks)
+		t.Errorf("Hooks: got %+v, want absent — a hook event name was never a bundle name", rc.Hooks)
 	}
-}
-
-// TestGenerateAgentsRCHooksLegacySettingsGlobalOnlyNotCaptured covers a
-// project with NO project-scoped settings hooks: global-only legacy
-// claude-code.json hooks must not leak into the generated manifest.
-func TestGenerateAgentsRCHooksLegacySettingsGlobalOnlyNotCaptured(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AGENTS_HOME", home)
-
-	settingsDir := filepath.Join(home, "settings", "global")
-	if err := os.MkdirAll(settingsDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	content := `{
-		"hooks": {
-			"PreToolUse": [{"command":"echo pre"}],
-			"PostToolUse": [],
-			"Stop": [{"command":"echo stop"}]
-		}
-	}`
-	if err := os.WriteFile(filepath.Join(settingsDir, "claude-code.json"), []byte(content), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-
-	if rc.Hooks != nil {
-		t.Errorf("Hooks: got %+v, want absent (global-only legacy settings must not be captured)", rc.Hooks)
-	}
-}
-
-func TestGenerateAgentsRCMCPNamedServers(t *testing.T) {
-	home := agentsHomeFixture(t)
-	t.Setenv("AGENTS_HOME", home)
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-
-	got := sobNames(rc.MCP)
-	sort.Strings(got)
-	want := []string{"server-a", "server-b"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("MCP.Names: got %v, want %v", got, want)
-	}
-	if sobAll(rc.MCP) {
-		t.Error("MCP.All should be false when specific servers are listed")
-	}
-}
-
-// TestGenerateAgentsRCMCPGlobalOnlyNotCaptured covers a project with NO
-// project-scoped MCP config: a global-only MCP server must not leak into
-// the generated manifest.
-func TestGenerateAgentsRCMCPGlobalOnlyNotCaptured(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AGENTS_HOME", home)
-
-	// Only global mcp, no project-scoped
-	mcpPath := filepath.Join(home, "mcp", "global", testMCPJSONFile)
-	os.MkdirAll(filepath.Dir(mcpPath), 0755)
-	os.WriteFile(mcpPath, []byte(`{"servers":{"global-srv":{}}}`), 0644)
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-
 	if rc.MCP != nil {
-		t.Errorf("MCP: got %+v, want absent (global-only server must not be captured)", rc.MCP)
+		t.Errorf("MCP: got %+v, want absent — a project-scope server scan would shadow global servers", rc.MCP)
 	}
-}
-
-func TestGenerateAgentsRCMCPReadsDocumentedMCPServersShape(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AGENTS_HOME", home)
-
-	mcpPath := filepath.Join(home, "mcp", testProject, testMCPJSONFile)
-	if err := os.MkdirAll(filepath.Dir(mcpPath), 0755); err != nil {
-		t.Fatal(err)
+	// The scan-derived kinds are untouched by this change and must still land.
+	if !reflect.DeepEqual(rc.Skills, []string{"skill-proj"}) {
+		t.Errorf("Skills: got %v, want [skill-proj]", rc.Skills)
 	}
-	if err := os.WriteFile(mcpPath, []byte(`{
-		"mcpServers": {
-			"code-review-graph": {},
-			"sonarqube": {}
-		}
-	}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-
-	got := rc.MCP.Names
-	sort.Strings(got)
-	want := []string{"code-review-graph", "sonarqube"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("MCP.Names: got %v, want %v", got, want)
-	}
-}
-
-// TestGenerateAgentsRCMCPGlobalOnlyNotCapturedDocumentedMCPServersShape is
-// the mcpServers-shape sibling of TestGenerateAgentsRCMCPGlobalOnlyNotCaptured.
-func TestGenerateAgentsRCMCPGlobalOnlyNotCapturedDocumentedMCPServersShape(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AGENTS_HOME", home)
-
-	mcpPath := filepath.Join(home, "mcp", "global", testMCPJSONFile)
-	if err := os.MkdirAll(filepath.Dir(mcpPath), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(mcpPath, []byte(`{"mcpServers":{"global-srv":{}}}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-
-	if rc.MCP != nil {
-		t.Errorf("MCP: got %+v, want absent (global-only server must not be captured)", rc.MCP)
-	}
-}
-
-func TestGenerateAgentsRCMCPReadsDotMCPJSON(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AGENTS_HOME", home)
-
-	mcpPath := filepath.Join(home, "mcp", testProject, ".mcp.json")
-	if err := os.MkdirAll(filepath.Dir(mcpPath), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(mcpPath, []byte(`{"mcpServers":{"repo-srv":{}}}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-
-	if !reflect.DeepEqual(sobNames(rc.MCP), []string{"repo-srv"}) {
-		t.Errorf("MCP.Names: got %v, want [repo-srv]", sobNames(rc.MCP))
-	}
-}
-
-func TestGenerateAgentsRCMCPNoConfig(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AGENTS_HOME", home)
-
-	rc, err := GenerateAgentsRC(testProject, t.TempDir())
-	if err != nil {
-		t.Fatalf(errFmtGenerateRC, err)
-	}
-
-	if rc.MCP != nil {
-		t.Errorf("MCP should be absent when no config exists, got %+v", rc.MCP)
+	if !reflect.DeepEqual(rc.Agents, []string{"agent-proj"}) {
+		t.Errorf("Agents: got %v, want [agent-proj]", rc.Agents)
 	}
 }
 
@@ -1146,6 +852,10 @@ func TestGenerateAgentsRCIgnoresNonDirectorySkills(t *testing.T) {
 // real I/O error (unreadable directory, not "not configured yet") on any
 // scoped resource dir must abort GenerateAgentsRC with a non-nil error and a
 // nil manifest, never a silently-empty field for that resource type.
+//
+// hooks/mcp/rules are absent from the table because the generator no longer
+// scans them at all — they are author-owned selection lists (D12), not scan
+// output, so there is no detector left to fail.
 func TestGenerateAgentsRC_DetectorIOErrors(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1153,10 +863,7 @@ func TestGenerateAgentsRC_DetectorIOErrors(t *testing.T) {
 	}{
 		{"skills", func(home string) string { return filepath.Join(home, "skills", testProject) }},
 		{"agents", func(home string) string { return filepath.Join(home, "agents", testProject) }},
-		{"hooks", func(home string) string { return filepath.Join(home, "hooks", testProject) }},
-		{"mcp", func(home string) string { return filepath.Join(home, "mcp", testProject) }},
 		{"settings", func(home string) string { return filepath.Join(home, "settings", testProject) }},
-		{"rules", func(home string) string { return filepath.Join(home, "rules", testProject) }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1454,191 +1161,6 @@ func TestSourceMergeKeyUnknownType(t *testing.T) {
 	out := mergeSourceSlices(in, nil)
 	if len(out) != 2 {
 		t.Errorf("expected 2 unique custom sources, got %d: %v", len(out), out)
-	}
-}
-
-func TestDetectHookEvents_ProjectYAMLBundleEnablesAll(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "hooks", "myproj", "b1")
-	os.MkdirAll(dir, 0755)
-	os.WriteFile(filepath.Join(dir, "HOOK.yaml"), []byte("name: b1\n"), 0644)
-	got, err := detectHookEvents(home, "myproj")
-	if err != nil {
-		t.Fatalf("detectHookEvents: %v", err)
-	}
-	if !got.All {
-		t.Errorf("expected All=true with project-scoped yaml bundle, got %+v", got)
-	}
-}
-
-// TestDetectHookEvents_GlobalYAMLBundleNotCaptured proves a global-only
-// bundle (no project-scoped bundle) does not enable Hooks — it auto-resolves
-// at the user level for every project regardless of manifest declaration.
-func TestDetectHookEvents_GlobalYAMLBundleNotCaptured(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "hooks", "global", "b1")
-	os.MkdirAll(dir, 0755)
-	os.WriteFile(filepath.Join(dir, "HOOK.yaml"), []byte("name: b1\n"), 0644)
-	got, err := detectHookEvents(home, "myproj")
-	if err != nil {
-		t.Fatalf("detectHookEvents: %v", err)
-	}
-	if got.IsEnabled() {
-		t.Errorf("expected disabled with global-only yaml bundle, got %+v", got)
-	}
-}
-
-func TestDetectHookEvents_None(t *testing.T) {
-	home := t.TempDir()
-	got, err := detectHookEvents(home, "p")
-	if err != nil {
-		t.Fatalf("detectHookEvents: %v", err)
-	}
-	if got.IsEnabled() {
-		t.Errorf("expected disabled, got %+v", got)
-	}
-}
-
-func TestDetectSettingsHookEvents_BadJSON(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "settings", "global")
-	os.MkdirAll(dir, 0755)
-	os.WriteFile(filepath.Join(dir, "claude-code.json"), []byte("not json"), 0644)
-	got, err := detectSettingsHookEvents(home, "global")
-	if err != nil {
-		t.Fatalf("detectSettingsHookEvents: %v", err)
-	}
-	if got.IsEnabled() {
-		t.Errorf("bad json: got %+v", got)
-	}
-}
-
-func TestDetectSettingsHookEvents_HooksNotMap(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "settings", "global")
-	os.MkdirAll(dir, 0755)
-	os.WriteFile(filepath.Join(dir, "claude-code.json"), []byte(`{"hooks":"not a map"}`), 0644)
-	got, err := detectSettingsHookEvents(home, "global")
-	if err != nil {
-		t.Fatalf("detectSettingsHookEvents: %v", err)
-	}
-	if got.IsEnabled() {
-		t.Error("expected disabled when hooks is not a map")
-	}
-}
-
-func TestDetectSettingsHookEvents_NoHooksKey(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "settings", "global")
-	os.MkdirAll(dir, 0755)
-	os.WriteFile(filepath.Join(dir, "claude-code.json"), []byte(`{}`), 0644)
-	got, err := detectSettingsHookEvents(home, "global")
-	if err != nil {
-		t.Fatalf("detectSettingsHookEvents: %v", err)
-	}
-	if got.IsEnabled() {
-		t.Error("expected disabled when no hooks key")
-	}
-}
-
-func TestReadMCPScope_BadJSON(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "mcp", "global")
-	os.MkdirAll(dir, 0755)
-	os.WriteFile(filepath.Join(dir, "mcp.json"), []byte("not json"), 0644)
-	got, err := readMCPScope(home, "global")
-	if err != nil {
-		t.Fatalf("readMCPScope: %v", err)
-	}
-	if got.IsEnabled() {
-		t.Errorf("bad json: got %+v", got)
-	}
-}
-
-func TestReadMCPScope_NoServersKey(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "mcp", "global")
-	os.MkdirAll(dir, 0755)
-	os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(`{"other":"value"}`), 0644)
-	got, err := readMCPScope(home, "global")
-	if err != nil {
-		t.Fatalf("readMCPScope: %v", err)
-	}
-	if got.IsEnabled() {
-		t.Error("expected disabled when no servers key")
-	}
-}
-
-func TestReadMCPScope_EmptyServers(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "mcp", "global")
-	os.MkdirAll(dir, 0755)
-	os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(`{"servers":{}}`), 0644)
-	got, err := readMCPScope(home, "global")
-	if err != nil {
-		t.Fatalf("readMCPScope: %v", err)
-	}
-	if got.IsEnabled() {
-		t.Error("expected disabled when servers map is empty")
-	}
-}
-
-func TestReadMCPScope_NoFiles(t *testing.T) {
-	home := t.TempDir()
-	got, err := readMCPScope(home, "global")
-	if err != nil {
-		t.Fatalf("readMCPScope: %v", err)
-	}
-	if got.IsEnabled() {
-		t.Error("expected disabled when scope has no files")
-	}
-}
-
-func TestDetectRuleScopes_OnlyOtherExt(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "rules", "proj")
-	os.MkdirAll(dir, 0755)
-	os.WriteFile(filepath.Join(dir, "weird.json"), []byte("{}"), 0644)
-	got, err := detectRuleScopes(home, "proj")
-	if err != nil {
-		t.Fatalf("detectRuleScopes: %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("expected none (no .md/.mdc/.txt project rule file), got %v", got)
-	}
-}
-
-func TestDetectRuleScopes_MissingDir(t *testing.T) {
-	home := t.TempDir()
-	got, err := detectRuleScopes(home, "missing-proj")
-	if err != nil {
-		t.Fatalf("detectRuleScopes: %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("expected none (no project rules dir), got %v", got)
-	}
-}
-
-func TestHasYAMLHooks_DirAbsent(t *testing.T) {
-	got, err := hasYAMLHooks("/path/that/does/not/exist")
-	if err != nil {
-		t.Fatalf("hasYAMLHooks: %v", err)
-	}
-	if got {
-		t.Error("missing dir should return false")
-	}
-}
-
-func TestHasYAMLHooks_FileInDirIgnored(t *testing.T) {
-	tmp := t.TempDir()
-
-	os.WriteFile(filepath.Join(tmp, "stray.yaml"), []byte("x"), 0644)
-	got, err := hasYAMLHooks(tmp)
-	if err != nil {
-		t.Fatalf("hasYAMLHooks: %v", err)
-	}
-	if got {
-		t.Error("non-dir entry should be ignored")
 	}
 }
 

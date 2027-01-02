@@ -161,22 +161,14 @@ func isDirEntry(path string) (bool, error) {
 	return info.IsDir(), nil
 }
 
-// declaredOrAbsent converts a scan result into a manifest declaration: a
-// pointer when the scan actually found something, nil when it found nothing.
+// boolOrAbsent converts a scan result into a manifest declaration: true is a
+// declaration, false is "nothing detected" and stays absent so layers still
+// apply.
 //
 // "Nothing detected" must serialize as an ABSENT key, not `false`. An explicit
-// `"hooks": false` is a repo-local override that wins the layer merge and
-// disables an org layer's hooks — which is emphatically not what "this repo has
-// no local hooks directory" means. Absent lets the layer stack decide.
-func declaredOrAbsent(s StringsOrBool) *StringsOrBool {
-	if !s.IsEnabled() {
-		return nil
-	}
-	return &s
-}
-
-// boolOrAbsent is the bool analog of declaredOrAbsent: true is a declaration,
-// false is "nothing detected" and stays absent so layers still apply.
+// `"settings": false` is a repo-local override that wins the layer merge and
+// disables an org layer's settings — which is emphatically not what "this repo
+// has no local settings file" means. Absent lets the layer stack decide.
 func boolOrAbsent(b bool) *bool {
 	if !b {
 		return nil
@@ -184,78 +176,40 @@ func boolOrAbsent(b bool) *bool {
 	return &b
 }
 
-// StringsOrBool holds either a boolean flag (all/none) or a named list.
-// It marshals/unmarshals as either a JSON bool or a JSON string array:
+// StringsOrBool holds a name-selection list, or the retired bool form that
+// preceded it. It marshals/unmarshals as either a JSON string array or a JSON
+// bool:
 //
-//	true             → All resources of this type
-//	false            → No resources
-//	["name1","name2"] → Only the named resources
+//	["name","!other","!*"] → a selection list (D12/D13)
+//	true / false           → the retired pre-D13 form, still accepted (D16)
+//
+// Names carries the live model. A nil Names alongside a bool in All is a LEGACY
+// declaration: it round-trips losslessly so an untouched manifest is never
+// silently rewritten, but the resolver treats it as absent and warns on `false`
+// (selection.go, D16's migration table). A non-nil Names — including an empty
+// one — is a real declaration.
 type StringsOrBool struct {
 	All   bool
 	Names []string
 }
 
-// IsEnabled returns true if any resources are enabled (All or at least one name).
-//
-// The receiver is a pointer so an ABSENT manifest key (a nil *StringsOrBool on
-// AgentsRC.Hooks/MCP) answers false without the caller nil-guarding. Absent and
-// explicit-false resolve to the same effective answer here; the distinction that
-// matters — "defer to the layer stack" vs "override the layer stack" — is decided
-// by key presence in the raw manifest during the layer merge (resolver.go
-// resolveSnapshot), never by this method.
-func (s *StringsOrBool) IsEnabled() bool {
+// selectedNames returns the declared selection list, or nil when the key is
+// absent or carries only the retired bool form. Nil is what leaves the
+// projection filter inactive (D12/R10).
+func (s *StringsOrBool) selectedNames() []string {
 	if s == nil {
-		return false
+		return nil
 	}
-	return s.All || len(s.Names) > 0
+	return s.Names
 }
 
-// Contains returns true if name is covered (either All=true or name is in Names).
-// Nil-safe for the same reason as IsEnabled: an absent key covers nothing.
-func (s *StringsOrBool) Contains(name string) bool {
-	if s == nil {
-		return false
-	}
-	if s.All {
-		return true
-	}
-	for _, n := range s.Names {
-		if n == name {
-			return true
-		}
-	}
-	return false
-}
-
-// Add appends name to Names unless All is true (already covers everything).
-func (s *StringsOrBool) Add(name string) {
-	if s.All {
-		return
-	}
-	for _, n := range s.Names {
-		if n == name {
-			return // already present
-		}
-	}
-	s.Names = append(s.Names, name)
-}
-
-// Remove removes name from Names. No-op if All is true.
-func (s *StringsOrBool) Remove(name string) {
-	if s.All {
-		return
-	}
-	out := s.Names[:0]
-	for _, n := range s.Names {
-		if n != name {
-			out = append(out, n)
-		}
-	}
-	s.Names = out
-}
-
+// MarshalJSON emits the declared shape back out unchanged: a list when one was
+// declared (including an empty one, which `!*` can produce), otherwise the
+// retired bool. Keying on `Names != nil` rather than on its length is what
+// keeps "declared and selects nothing" from collapsing into `false` on a
+// save round trip.
 func (s StringsOrBool) MarshalJSON() ([]byte, error) {
-	if len(s.Names) > 0 {
+	if s.Names != nil {
 		return json.Marshal(s.Names)
 	}
 	return json.Marshal(s.All)
@@ -270,7 +224,7 @@ func (s *StringsOrBool) UnmarshalJSON(data []byte) error {
 	}
 	var names []string
 	if err := json.Unmarshal(data, &names); err != nil {
-		return fmt.Errorf("hooks/mcp field must be bool or string array: %w", err)
+		return fmt.Errorf("hooks/mcp field must be a list of names or the retired bool form: %w", err)
 	}
 	s.All = false
 	s.Names = names
@@ -1384,14 +1338,24 @@ func AppendUnique(slice []string, s string) []string {
 }
 
 // GenerateAgentsRC inspects ~/.agents/ and builds a manifest for the given
-// project. It is fail-or-full: every scan it performs (skills/agents/rules/
-// hooks/mcp/settings dirs) distinguishes a legitimately absent resource from
-// a real I/O error (permission denied, unreadable directory, ...) via the
-// internal/fsops allow-missing helpers, and any real failure anywhere
-// aggregates (errors.Join) into a single (nil, err) return instead of
-// silently degrading to an empty/zero manifest. Git origin lookup
-// (DeriveRepoIDFromGit) keeps its own documented "" fallback per spec §5.3
-// and is not part of this aggregation.
+// project. It is fail-or-full: every scan it performs (skills/agents/settings
+// dirs) distinguishes a legitimately absent resource from a real I/O error
+// (permission denied, unreadable directory, ...) via the internal/fsops
+// allow-missing helpers, and any real failure anywhere aggregates
+// (errors.Join) into a single (nil, err) return instead of silently degrading
+// to an empty/zero manifest. Git origin lookup (DeriveRepoIDFromGit) keeps its
+// own documented "" fallback per spec §5.3 and is not part of this
+// aggregation.
+//
+// rules/hooks/mcp are NOT scanned. They are name-selection lists now
+// (workspace-member-aggregation D12/D13), and a selection list is consumed:
+// declaring one activates the filter for that kind. Deriving it from a scan
+// would fabricate an operator decision nobody made — and because every scan
+// here is project-scope only, the fabricated list would de-select every
+// global-scope bundle, rule, and MCP server the project never mentioned. The
+// pre-amendment generator did exactly that with hook EVENT names and the
+// rules scope token; D16 drops both vocabularies with a warning when an
+// existing manifest still carries them.
 //
 // Every scan below is PROJECT-SCOPE ONLY. A "global" scoped resource
 // (skills/agents/rules/hooks/mcp/settings living under
@@ -1440,18 +1404,6 @@ func GenerateAgentsRC(projectName, projectPath string) (*AgentsRC, error) {
 	errs = append(errs, err)
 	rc.Agents = agentsList
 
-	rules, err := detectRuleScopes(agentsHome, projectName)
-	errs = append(errs, err)
-	rc.Rules = rules
-
-	hooks, err := detectHookEvents(agentsHome, projectName)
-	errs = append(errs, err)
-	rc.Hooks = declaredOrAbsent(hooks)
-
-	mcp, err := detectMCPServers(agentsHome, projectName)
-	errs = append(errs, err)
-	rc.MCP = declaredOrAbsent(mcp)
-
 	settings, err := detectPlatformSettings(agentsHome, projectName)
 	errs = append(errs, err)
 	rc.Settings = boolOrAbsent(settings)
@@ -1464,10 +1416,9 @@ func GenerateAgentsRC(projectName, projectPath string) (*AgentsRC, error) {
 }
 
 // MergeGenerateAgentsRC overlays a freshly generated manifest onto an existing
-// on-disk manifest. Scan-derived lists (skills, rules, agents) come from
-// generated. hooks/mcp/settings also prefer generated, but only when the scan
-// actually detected something: an empty scan leaves the existing declaration
-// intact rather than erasing it (see the pickStringsOrBool call below).
+// on-disk manifest. Scan-derived lists (skills, agents) come from generated;
+// settings prefers generated but only when the scan actually detected
+// something, so an empty scan leaves the existing declaration intact.
 //
 // An existing non-empty project name, unknown JSON keys (ExtraFields), and
 // supplemental sources (e.g. git remotes not produced by GenerateAgentsRC) are
@@ -1523,36 +1474,40 @@ func MergeGenerateAgentsRC(existing, generated *AgentsRC) *AgentsRC {
 	if len(existing.Manifests) > 0 {
 		out.Manifests = cloneManifests(existing.Manifests)
 	}
-	// hooks/mcp/settings are scan-derived, so a FRESH detection wins — but a
-	// scan that found nothing yields nil ("no declaration"), and nil must not
-	// delete a declaration the author committed. Absent-generated therefore
-	// falls back to the existing value instead of clobbering it, which keeps
-	// `da install --generate` from silently dropping an explicit `"hooks": false`
-	// (or an explicit true) that the repo deliberately set to override its
-	// org layer. Copy through the pointers so out never aliases existing.
-	out.Hooks = pickStringsOrBool(generated.Hooks, existing.Hooks)
-	out.MCP = pickStringsOrBool(generated.MCP, existing.MCP)
+	// rules/hooks/mcp are author-owned SELECTION lists (D12/D13), never scan
+	// derived — GenerateAgentsRC stopped fabricating them, so a committed list
+	// must survive regeneration the same way stage_profiles and manifests do.
+	// Clone rather than alias, and preserve a non-nil-but-empty list: "declared
+	// and selects nothing" is a real, distinct declaration.
+	out.Rules = cloneNames(existing.Rules)
+	out.Hooks = cloneStringsOrBool(existing.Hooks)
+	out.MCP = cloneStringsOrBool(existing.MCP)
 	out.Settings = pickBool(generated.Settings, existing.Settings)
 	return &out
 }
 
-// pickStringsOrBool returns a copy of generated when the scan produced a
-// declaration, otherwise a copy of existing. Copies (never the input pointers)
-// so the merged manifest does not alias either input.
-func pickStringsOrBool(generated, existing *StringsOrBool) *StringsOrBool {
-	src := generated
-	if src == nil {
-		src = existing
-	}
-	if src == nil {
+// cloneNames copies a selection list, preserving the nil/empty distinction
+// (absent vs. declared-and-empty).
+func cloneNames(names []string) []string {
+	if names == nil {
 		return nil
 	}
-	out := *src
-	out.Names = append([]string(nil), src.Names...)
+	return append(make([]string, 0, len(names)), names...)
+}
+
+// cloneStringsOrBool deep-copies a declaration so the merged manifest never
+// aliases its input, preserving the nil/empty Names distinction.
+func cloneStringsOrBool(s *StringsOrBool) *StringsOrBool {
+	if s == nil {
+		return nil
+	}
+	out := *s
+	out.Names = cloneNames(s.Names)
 	return &out
 }
 
-// pickBool is the bool analog of pickStringsOrBool.
+// pickBool returns a copy of generated when the scan produced a declaration,
+// otherwise a copy of existing, so the merged manifest never aliases either.
 func pickBool(generated, existing *bool) *bool {
 	src := generated
 	if src == nil {
@@ -1756,140 +1711,6 @@ func markerDirsIn(dir, markerFile string) ([]string, []error) {
 	return names, errs
 }
 
-// detectHookEvents reads the project claude-code.json and returns a
-// StringsOrBool listing hook event names that have at least one entry.
-// PROJECT-SCOPE ONLY — see the GenerateAgentsRC doc comment: a global hook
-// bundle/settings file auto-resolves to every project via each platform
-// adapter's scopedNames(project) = [project, "global"] link pass regardless
-// of manifest declaration, so folding "global" in here would only make the
-// generated manifest misrepresent global state as project-owned. Real I/O
-// errors from either underlying check are aggregated and returned so a
-// chmod'd hooks or settings scope directory surfaces as a failure instead of
-// "no hooks configured".
-func detectHookEvents(agentsHome, projectName string) (StringsOrBool, error) {
-	var errs []error
-	hasYAML, err := hasYAMLHooks(filepath.Join(agentsHome, "hooks", projectName))
-	if err != nil {
-		errs = append(errs, err)
-	} else if hasYAML {
-		return StringsOrBool{All: true}, errors.Join(errs...)
-	}
-	result, err := detectSettingsHookEvents(agentsHome, projectName)
-	if err != nil {
-		errs = append(errs, err)
-	} else if result.IsEnabled() {
-		return result, errors.Join(errs...)
-	}
-	return StringsOrBool{}, errors.Join(errs...)
-}
-
-func hasYAMLHooks(hooksDir string) (bool, error) {
-	entries, found, err := fsops.ReadDirAllowMissing(hooksDir)
-	if err != nil {
-		return false, err
-	}
-	if !found {
-		return false, nil
-	}
-	var errs []error
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		_, markerFound, err := fsops.StatAllowMissing(filepath.Join(hooksDir, entry.Name(), "HOOK.yaml"))
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if markerFound {
-			return true, errors.Join(errs...)
-		}
-	}
-	return false, errors.Join(errs...)
-}
-
-func detectSettingsHookEvents(agentsHome, scope string) (StringsOrBool, error) {
-	settingsPath := filepath.Join(agentsHome, "settings", scope, "claude-code.json")
-	data, found, err := fsops.ReadFileAllowMissing(settingsPath)
-	if err != nil {
-		return StringsOrBool{}, err
-	}
-	if !found {
-		return StringsOrBool{}, nil
-	}
-	var settings map[string]any
-	if json.Unmarshal(data, &settings) != nil {
-		return StringsOrBool{}, nil
-	}
-	hooksVal, ok := settings["hooks"]
-	if !ok {
-		return StringsOrBool{}, nil
-	}
-	hooksMap, ok := hooksVal.(map[string]any)
-	if !ok {
-		return StringsOrBool{}, nil
-	}
-	var hookEvents []string
-	for event, val := range hooksMap {
-		if list, ok := val.([]any); ok && len(list) > 0 {
-			hookEvents = append(hookEvents, event)
-		}
-	}
-	if len(hookEvents) == 0 {
-		return StringsOrBool{}, nil
-	}
-	sort.Strings(hookEvents)
-	return StringsOrBool{Names: hookEvents}, nil
-}
-
-// detectMCPServers scans the project-scope MCP config file and returns a
-// StringsOrBool listing named server entries. PROJECT-SCOPE ONLY — see the
-// GenerateAgentsRC doc comment: a global MCP server config auto-resolves to
-// every project via scopedNames(project) = [project, "global"] regardless of
-// manifest declaration.
-func detectMCPServers(agentsHome, projectName string) (StringsOrBool, error) {
-	return readMCPScope(agentsHome, projectName)
-}
-
-// readMCPScope tries claude.json, mcp.json, then .mcp.json for a single scope
-// directory and returns the server list from the first readable file. A real
-// read error on any candidate file aborts immediately (rather than masking it
-// by falling through to the next filename) so a chmod'd mcp scope directory
-// surfaces as a failure.
-func readMCPScope(agentsHome, scope string) (StringsOrBool, error) {
-	for _, fname := range []string{"claude.json", "mcp.json", ".mcp.json"} {
-		mcpPath := filepath.Join(agentsHome, "mcp", scope, fname)
-		data, found, err := fsops.ReadFileAllowMissing(mcpPath)
-		if err != nil {
-			return StringsOrBool{}, err
-		}
-		if !found {
-			continue
-		}
-		var mcpConfig map[string]any
-		if json.Unmarshal(data, &mcpConfig) != nil {
-			continue
-		}
-		servers, ok := mcpConfig["servers"].(map[string]any)
-		if !ok {
-			servers, ok = mcpConfig["mcpServers"].(map[string]any)
-		}
-		if !ok {
-			break
-		}
-		var names []string
-		for name := range servers {
-			names = append(names, name)
-		}
-		if len(names) > 0 {
-			sort.Strings(names)
-			return StringsOrBool{Names: names}, nil
-		}
-		break // found a file, stop trying filenames
-	}
-	return StringsOrBool{}, nil
-}
-
 // detectPlatformSettings returns true if a cursor.json settings file exists
 // for the project scope. PROJECT-SCOPE ONLY — see the GenerateAgentsRC doc
 // comment: a global cursor.json auto-resolves to every project via
@@ -1898,28 +1719,4 @@ func readMCPScope(agentsHome, scope string) (StringsOrBool, error) {
 func detectPlatformSettings(agentsHome, projectName string) (bool, error) {
 	_, found, err := fsops.StatAllowMissing(filepath.Join(agentsHome, "settings", projectName, "cursor.json"))
 	return found, err
-}
-
-// detectRuleScopes returns ["project"] when the project has at least one
-// project-scoped rule file, else nil. PROJECT-SCOPE ONLY — see the
-// GenerateAgentsRC doc comment: a global rule file auto-resolves to every
-// project via scopedNames(project) = [project, "global"] regardless of
-// manifest declaration, so it is never folded in here (the prior
-// unconditional "global" entry didn't even check the global file existed).
-func detectRuleScopes(agentsHome, projectName string) ([]string, error) {
-	projectRulesDir := filepath.Join(agentsHome, "rules", projectName)
-	entries, found, err := fsops.ReadDirAllowMissing(projectRulesDir)
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, nil
-	}
-	for _, entry := range entries {
-		ext := filepath.Ext(entry.Name())
-		if ext == ".md" || ext == ".mdc" || ext == ".txt" {
-			return []string{"project"}, nil
-		}
-	}
-	return nil, nil
 }

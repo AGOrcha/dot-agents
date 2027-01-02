@@ -160,8 +160,8 @@ func TestAgentsRC_AbsentOptionalKeysDecodeToNil(t *testing.T) {
 			absent.Hooks, absent.MCP, absent.Settings)
 	}
 	// Nil pointers must be safe to interrogate — callers should not need guards.
-	if absent.Hooks.IsEnabled() || absent.MCP.IsEnabled() || absent.Hooks.Contains("PreToolUse") {
-		t.Error("nil optional fields must report not-enabled / not-contained")
+	if absent.Hooks.selectedNames() != nil || absent.MCP.selectedNames() != nil {
+		t.Error("nil optional fields must report no declared selection")
 	}
 
 	var explicit AgentsRC
