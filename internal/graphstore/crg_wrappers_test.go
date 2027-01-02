@@ -350,11 +350,16 @@ func TestGitCommitExists(t *testing.T) {
 	if GitCommitExists(repo, strings.Repeat("0", 40)) {
 		t.Error("an absent object must not resolve")
 	}
-	// An unsafe ref never reaches git.
+	// An unsafe ref never reaches revision resolution.
 	for _, ref := range []string{"", "--upload-pack=evil", "HEAD; rm -rf /"} {
 		if GitCommitExists(repo, ref) {
 			t.Errorf("unsafe ref %q must be rejected", ref)
 		}
+	}
+	// A directory that is not a repository has no objects to resolve
+	// against, which is an answer (false), not a failure.
+	if GitCommitExists(t.TempDir(), "HEAD") {
+		t.Error("a non-repository must resolve nothing")
 	}
 }
 
@@ -375,6 +380,14 @@ func TestDetectVCSAndBranchInfo(t *testing.T) {
 	}
 	if branch, sha := GitBranchInfo(plain); branch != "" || sha != "" {
 		t.Errorf("GitBranchInfo(plain dir) = (%q, %q), want empties", branch, sha)
+	}
+	// A repository with no commits cannot resolve HEAD. The probes only
+	// label a graph, so that reports empties rather than failing a build.
+	requireGit(t)
+	empty := t.TempDir()
+	runGitFixture(t, empty, "init", "--quiet")
+	if branch, sha := GitBranchInfo(empty); branch != "" || sha != "" {
+		t.Errorf("GitBranchInfo(empty repo) = (%q, %q), want empties", branch, sha)
 	}
 }
 
