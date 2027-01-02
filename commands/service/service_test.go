@@ -186,7 +186,7 @@ func TestDefaultExampleBlockJoinsLines(t *testing.T) {
 }
 
 func TestCommandContext_FallsBackToBackground(t *testing.T) {
-	if ctx := commandContext(&cobra.Command{}); ctx == nil {
+	if commandContext(&cobra.Command{}) == nil {
 		t.Fatal("commandContext returned nil for a command with no context")
 	}
 	ctx := context.WithValue(context.Background(), struct{ k string }{"k"}, 1)
