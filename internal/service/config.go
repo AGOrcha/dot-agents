@@ -17,7 +17,10 @@ const DefaultHTTPAddr = "127.0.0.1:7878"
 
 // ControlSocketName is the filename of the default per-repo control socket,
 // placed under <RepoDir>/.agents/active/ alongside the other live service
-// artifacts (the iteration log, the service-state watermarks).
+// artifacts (the iteration log, the service-state watermarks). On Windows no
+// such file is created: the path is the per-project key the control pipe's
+// name is derived from (servicehttp.ControlEndpoint), which keeps one
+// cross-platform way to name an instance.
 const ControlSocketName = "service.sock"
 
 // Config configures the composed `da service` runtime (Run). The zero value
@@ -25,9 +28,9 @@ const ControlSocketName = "service.sock"
 // matches the rest of the CLI's conventions.
 type Config struct {
 	// ControlSocket is the local control-plane endpoint (spec §2A "local
-	// control plane" row): the Unix-domain socket path (named-pipe name on
-	// Windows, once the pipe transport lands) that answers `da service
-	// status`/`stop`. Empty defaults to
+	// control plane" row) that answers `da service status`/`stop`: the
+	// Unix-domain socket path on POSIX, and on Windows the path the
+	// per-project named pipe is derived from. Empty defaults to
 	// <RepoDir>/.agents/active/service.sock.
 	ControlSocket string
 	// HTTPAddr is the HTTP/SSE edge bind address. Empty defaults to

@@ -14,11 +14,11 @@ func newStopCmd(deps Deps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stop",
 		Short: "Stop the running service",
-		Long: "Asks the running service to shut down over its local control socket and\n" +
+		Long: "Asks the running service to shut down over its local control endpoint and\n" +
 			"returns once the request is acknowledged; the service then drains its\n" +
 			"in-flight work and exits.\n\n" +
-			"The request is authorized by the socket's owner-only permission plus a\n" +
-			"peer-credential check, so it succeeds only for the user that started the\n" +
+			"The request is authorized by the endpoint's owner-only access rule plus a\n" +
+			"peer-identity check, so it succeeds only for the user that started the\n" +
 			"service. When nothing answers but a pidfile is left over, stop clears the\n" +
 			"stale pidfile and reports that no service was running.",
 		Args: cobra.NoArgs,
@@ -59,9 +59,9 @@ func (d Deps) runStop(cmd *cobra.Command, f commonFlags) error {
 	}
 	out := cmd.OutOrStdout()
 	if d.jsonOutput() {
-		return writeJSON(out, stopReport{Stopped: true, ControlSocket: p.controlSocket})
+		return writeJSON(out, stopReport{Stopped: true, ControlSocket: controlEndpoint(p)})
 	}
-	fmt.Fprintf(out, "da service stopping (control socket %s)\n", p.controlSocket)
+	fmt.Fprintf(out, "da service stopping (%s %s)\n", servicehttp.ControlEndpointNoun, controlEndpoint(p))
 	return nil
 }
 
@@ -79,6 +79,6 @@ func (d Deps) stopUnavailable(p paths, cause error) error {
 	}
 	return d.ErrorWithHints(
 		fmt.Sprintf("no da service is answering on %s; removed the stale pidfile %s (pid %d)",
-			p.controlSocket, p.pidFile, pid),
+			controlEndpoint(p), p.pidFile, pid),
 		startHint, socketHint, detailHint(cause))
 }

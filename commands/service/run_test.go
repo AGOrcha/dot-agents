@@ -116,6 +116,13 @@ func listenError(network, addr string, cause error) error {
 		&net.OpError{Op: "listen", Net: network, Err: cause})
 }
 
+// controlListenError is what a runtime hands back when THIS instance could
+// not take the local control endpoint — the classification the CLI renders
+// endpoint-specific recovery steps for, on every platform.
+func controlListenError(endpoint string, cause error) error {
+	return &servicehttp.ControlListenError{Endpoint: endpoint, Err: cause}
+}
+
 func TestRun_ForegroundBannerReportsResolvedEndpoints(t *testing.T) {
 	dir := t.TempDir()
 	s := &stubService{}
@@ -126,7 +133,7 @@ func TestRun_ForegroundBannerReportsResolvedEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v\n%s", err, out)
 	}
-	for _, want := range []string{"da service running", sock, "127.0.0.1:7999", dir,
+	for _, want := range []string{"da service running", servicehttp.ControlEndpoint(sock), "127.0.0.1:7999", dir,
 		tasks.IterLogIngesterName, tasks.RescoreName} {
 		if !strings.Contains(out, want) {
 			t.Errorf("banner omits %q:\n%s", want, out)
@@ -266,7 +273,7 @@ func TestRun_ForegroundReportsLosingTheRaceToAnotherInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &stubService{neverServes: true,
-		runErr: listenError("unix", filepath.Join(dir, "ctl.sock"), errors.New("bind: address already in use"))}
+		runErr: controlListenError(filepath.Join(dir, "ctl.sock"), errors.New("already served by a running service"))}
 	deps := foregroundDeps(dir, s)
 	client := &lateAnswerClient{}
 	deps.newClient = func(string) controlClient { return client }
@@ -307,19 +314,23 @@ func TestRun_ForegroundReportsAPortClash(t *testing.T) {
 	}
 }
 
-// TestRun_ForegroundReportsAnUnusableControlSocket covers the long-path case:
-// a repo path too long for a Unix socket fails the bind, and the hint names
-// the flag that shortens it.
-func TestRun_ForegroundReportsAnUnusableControlSocket(t *testing.T) {
+// TestRun_ForegroundReportsAnUnusableControlEndpoint covers the endpoint the
+// runtime could not take for a reason of its own (a socket path the OS
+// rejects, a pipe name it will not hold): the message names the endpoint in
+// the platform's own words and the hints name the flag that changes it.
+func TestRun_ForegroundReportsAnUnusableControlEndpoint(t *testing.T) {
 	dir := t.TempDir()
+	endpoint := servicehttp.ControlEndpoint(filepath.Join(dir, "ctl.sock"))
 	s := &stubService{neverServes: true,
-		runErr: listenError("unix", "/very/long/path/service.sock", errors.New("invalid argument"))}
+		runErr: controlListenError(endpoint, errors.New("invalid argument"))}
 
 	_, err := execute(t, foregroundDeps(dir, s), "run")
 	if err == nil {
 		t.Fatal("expected the bind failure to fail the command")
 	}
-	for _, want := range []string{"could not bind the control socket", "invalid argument", "--control-socket"} {
+	for _, want := range []string{
+		"could not bind the " + servicehttp.ControlEndpointNoun, endpoint, "invalid argument", "--control-socket",
+	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q omits %q", err, want)
 		}

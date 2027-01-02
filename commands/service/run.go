@@ -15,6 +15,7 @@ import (
 
 	"github.com/AGOrcha/dot-agents/commands/internal/cmdutil"
 	svc "github.com/AGOrcha/dot-agents/internal/service"
+	servicehttp "github.com/AGOrcha/dot-agents/internal/service/http"
 	"github.com/AGOrcha/dot-agents/internal/service/tasks"
 	"github.com/spf13/cobra"
 )
@@ -45,19 +46,19 @@ func newRunCmd(deps Deps) *cobra.Command {
 		Use:   "run",
 		Short: "Start the background worker service",
 		Long: "Starts the scheduler, the background tasks and both listeners: the local\n" +
-			"control socket that status and stop use, and the HTTP edge serving\n" +
+			"control endpoint that status and stop use, and the HTTP edge serving\n" +
 			"/healthz and /api/tasks.\n\n" +
 			"Without -d the service runs in the foreground and exits cleanly on SIGINT\n" +
 			"or SIGTERM — that is the mode systemd or launchd should supervise. With -d\n" +
 			"the command starts a detached child, waits the moment or two it takes that\n" +
-			"child to answer its control socket, and only then writes the pidfile and\n" +
+			"child to answer its control endpoint, and only then writes the pidfile and\n" +
 			"returns; if the child fails to come up the command fails and quotes what\n" +
 			"the child reported. Its full output is kept in the log file. Stop a\n" +
 			"detached instance with da service stop.\n\n" +
 			"Either mode refuses to start when a service already answers the control\n" +
-			"socket: a second instance on the same socket or --addr cannot serve, and\n" +
-			"the running one keeps its pidfile. Run a second instance by giving it its\n" +
-			"own --control-socket and --addr.\n\n" +
+			"endpoint: a second instance on the same endpoint or --addr cannot serve,\n" +
+			"and the running one keeps its pidfile. Run a second instance by giving it\n" +
+			"its own --control-socket and --addr.\n\n" +
 			"--addr binds loopback only by default; passing a non-loopback address is a\n" +
 			"deliberate decision to expose the edge beyond this machine.",
 		Args: cobra.NoArgs,
@@ -166,7 +167,7 @@ func (d Deps) claimAndAnnounce(cmd *cobra.Command, cfg svc.Config, p paths, pid 
 }
 
 // runDetached starts a background instance of this binary and returns once
-// that child answers its control socket (spec D1's "returns immediately",
+// that child answers its control endpoint (spec D1's "returns immediately",
 // bounded by a readiness wait: a detached start that silently died is worse
 // than a start that takes a moment longer to confirm). The child writes its
 // own pidfile after it is serving, so a failed start never disturbs the
@@ -294,7 +295,7 @@ func (d Deps) emitBanner(out io.Writer, status string, pid int, cfg svc.Config, 
 	b := banner{
 		Status:        status,
 		PID:           pid,
-		ControlSocket: cfg.ControlSocket,
+		ControlSocket: servicehttp.ControlEndpoint(cfg.ControlSocket),
 		HTTPAddr:      cfg.HTTPAddr,
 		IterLogDir:    cfg.IterLogDir,
 		RepoDir:       cfg.RepoDir,
@@ -320,15 +321,16 @@ func enabledTaskNames(enabled []string) []string {
 
 func renderBanner(out io.Writer, b banner) {
 	fmt.Fprintf(out, "da service %s (pid %d)\n", b.Status, b.PID)
-	fmt.Fprintf(out, "  control socket  %s\n", b.ControlSocket)
-	fmt.Fprintf(out, "  http edge       %s\n", b.HTTPAddr)
-	fmt.Fprintf(out, "  iteration log   %s\n", b.IterLogDir)
-	fmt.Fprintf(out, "  repo            %s\n", b.RepoDir)
-	fmt.Fprintf(out, "  pidfile         %s\n", b.PIDFile)
+	field := func(label, value string) { fmt.Fprintf(out, "  %-14s  %s\n", label, value) }
+	field(servicehttp.ControlEndpointNoun, b.ControlSocket)
+	field("http edge", b.HTTPAddr)
+	field("iteration log", b.IterLogDir)
+	field("repo", b.RepoDir)
+	field("pidfile", b.PIDFile)
 	if b.LogFile != "" {
-		fmt.Fprintf(out, "  log             %s\n", b.LogFile)
+		field("log", b.LogFile)
 	}
-	fmt.Fprintf(out, "  tasks           %s\n", strings.Join(b.Tasks, ", "))
+	field("tasks", strings.Join(b.Tasks, ", "))
 }
 
 // writeJSON emits v as indented JSON with a trailing newline.

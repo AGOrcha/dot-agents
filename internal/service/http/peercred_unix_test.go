@@ -45,15 +45,15 @@ func unixPair(t *testing.T) (client, server net.Conn) {
 }
 
 // TestPeerUIDReal proves the kernel attests the connecting peer: over a real
-// UDS connection the reported uid is this process's own effective uid.
+// UDS connection the reported identity is this process's own effective uid.
 func TestPeerUIDReal(t *testing.T) {
 	_, server := unixPair(t)
-	uid, err := defaultPeerUID(server)
+	got, err := defaultPeerIdentity(server)
 	if err != nil {
-		t.Fatalf("defaultPeerUID: %v", err)
+		t.Fatalf("defaultPeerIdentity: %v", err)
 	}
-	if want := os.Geteuid(); int(uid) != want {
-		t.Fatalf("peer uid = %d, want own euid %d", uid, want)
+	if want := formatUID(uint32(os.Geteuid())); got != want {
+		t.Fatalf("peer identity = %q, want own euid %q", got, want)
 	}
 }
 
@@ -85,8 +85,8 @@ func TestPeerUIDGetErr(t *testing.T) {
 func TestPeerUIDClosedConn(t *testing.T) {
 	_, server := unixPair(t)
 	server.Close()
-	if _, err := defaultPeerUID(server); err == nil {
-		t.Fatal("defaultPeerUID on a closed conn = nil error, want failure")
+	if _, err := defaultPeerIdentity(server); err == nil {
+		t.Fatal("defaultPeerIdentity on a closed conn = nil error, want failure")
 	}
 }
 

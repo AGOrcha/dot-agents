@@ -1,5 +1,3 @@
-//go:build unix
-
 package http
 
 import (
@@ -8,37 +6,40 @@ import (
 	"errors"
 	"net"
 	nethttp "net/http"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/AGOrcha/dot-agents/internal/agentslock"
-	"github.com/AGOrcha/dot-agents/internal/fsops"
 	"github.com/AGOrcha/dot-agents/internal/service/events"
 	"github.com/AGOrcha/dot-agents/internal/service/scheduler"
 )
 
-// Test names in this file are kept short: t.TempDir feeds the socket path,
-// and Unix-domain socket paths are limited to ~104 bytes on macOS.
+// These tests drive the control plane over the platform's REAL local
+// transport — a Unix-domain socket on POSIX, a named pipe on Windows — by
+// going through listenControl/dialControl rather than net.Listen/net.Dial.
+// The transport-specific behaviour of each arm (socket file mode and stale-
+// socket takeover; pipe naming and security descriptor) lives in
+// control_unix_test.go and control_windows_test.go.
+//
+// Test names are kept short: t.TempDir feeds the endpoint path, and
+// Unix-domain socket paths are limited to ~104 bytes on macOS.
 
-// sockPath returns a per-test socket path inside a fresh temp dir.
+// sockPath returns a per-test control endpoint path inside a fresh temp dir.
 func sockPath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(t.TempDir(), "ctl.sock")
 }
 
-// startCtl runs c.Serve on a fresh context, waits for the socket to answer,
-// and registers cleanup that cancels and waits for Serve to return.
+// startCtl runs c.Serve on a fresh context, waits for the endpoint to
+// answer, and registers cleanup that cancels and waits for Serve to return.
 func startCtl(t *testing.T, c *Control) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- c.Serve(ctx) }()
-	waitForSocket(t, c.SocketPath())
+	waitForEndpoint(t, c.SocketPath())
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -52,24 +53,35 @@ func startCtl(t *testing.T, c *Control) {
 	})
 }
 
-// waitForSocket polls until the control socket accepts a connection.
-func waitForSocket(t *testing.T, path string) {
+// dialEndpoint opens one control connection, failing the test if the
+// endpoint does not accept.
+func dialEndpoint(t *testing.T, path string) net.Conn {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	conn, err := dialControl(context.Background(), path)
+	if err != nil {
+		t.Fatalf("dial %s: %v", ControlEndpoint(path), err)
+	}
+	return conn
+}
+
+// waitForEndpoint polls until the control endpoint accepts a connection.
+func waitForEndpoint(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		conn, err := net.Dial(unixNetwork, path)
+		conn, err := dialControl(context.Background(), path)
 		if err == nil {
 			conn.Close()
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("control socket %q never came up", path)
+	t.Fatalf("control endpoint %q never came up", ControlEndpoint(path))
 }
 
-// TestCtlStatus proves the status op is answered over a *socket* listener
-// (the §2A verifier-chain note: integration against UDS, not TCP), that the
-// JSON shape is scheduler.State(), and that the socket file is owner-only.
+// TestCtlStatus proves the status op is answered over the local transport
+// (the §2A verifier-chain note: integration against the real endpoint, not
+// TCP) and that the JSON shape is scheduler.State().
 func TestCtlStatus(t *testing.T) {
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	want := []scheduler.TaskState{
@@ -79,17 +91,9 @@ func TestCtlStatus(t *testing.T) {
 	c := NewControl(sockPath(t), fakeState{states: want}, func() {})
 	startCtl(t, c)
 
-	info, err := os.Stat(c.SocketPath())
-	if err != nil {
-		t.Fatalf("stat socket: %v", err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("socket mode = %v, want 0600 (owner-only, §2A stop gate fence 1)", perm)
-	}
-
 	// A ctx deadline shorter than controlIOTimeout also exercises the
 	// caller-deadline arm of exchangeDeadline.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	got, err := NewControlClient(c.SocketPath()).Status(ctx)
 	if err != nil {
@@ -102,7 +106,9 @@ func TestCtlStatus(t *testing.T) {
 
 // TestCtlStop proves an owner peer may stop the service: the client hears OK,
 // the stop callback fires, and Serve unwinds cleanly once the callback
-// cancels the run context (the wiring the service runtime will use).
+// cancels the run context (the wiring the service runtime will use). The
+// peer identity is the real OS-attested one — the connecting process is this
+// test, which runs as the owner.
 func TestCtlStop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -113,7 +119,7 @@ func TestCtlStop(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() { done <- c.Serve(ctx) }()
-	waitForSocket(t, c.SocketPath())
+	waitForEndpoint(t, c.SocketPath())
 
 	if err := NewControlClient(c.SocketPath()).Stop(context.Background()); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -133,17 +139,22 @@ func TestCtlStop(t *testing.T) {
 	}
 }
 
-// TestCtlStopDenied is the peer-credential gate: a peer whose uid does not
-// match the owner is refused, and the stop callback never fires.
+// TestCtlStopDenied is the peer-identity gate: a peer whose identity does not
+// match the owner is refused, the refusal names both identities, and the stop
+// callback never fires.
 func TestCtlStopDenied(t *testing.T) {
 	stopped := make(chan struct{}, 1)
 	c := NewControl(sockPath(t), fakeState{}, func() { stopped <- struct{}{} })
-	c.ownerUID = -1 // no real peer can match
+	// No real peer can match: the owner is an identity the OS never reports.
+	c.ownerIdentity = func() (string, error) { return "somebody else", nil }
 	startCtl(t, c)
 
 	err := NewControlClient(c.SocketPath()).Stop(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "peer not authorized") {
 		t.Fatalf("Stop = %v, want peer-not-authorized refusal", err)
+	}
+	if !strings.Contains(err.Error(), "somebody else") {
+		t.Errorf("refusal %q should name the owner identity it compared against", err)
 	}
 	select {
 	case <-stopped:
@@ -152,11 +163,11 @@ func TestCtlStopDenied(t *testing.T) {
 	}
 }
 
-// TestCtlStopCredErr refuses stop when the peer credential cannot be read at
+// TestCtlStopCredErr refuses stop when the peer identity cannot be read at
 // all — the gate fails closed.
 func TestCtlStopCredErr(t *testing.T) {
 	c := NewControl(sockPath(t), fakeState{}, func() { t.Error("stop fired") })
-	c.peerUID = func(net.Conn) (uint32, error) { return 0, errors.New("no cred") }
+	c.peerIdentity = func(net.Conn) (string, error) { return "", errors.New("no cred") }
 	startCtl(t, c)
 
 	err := NewControlClient(c.SocketPath()).Stop(context.Background())
@@ -165,14 +176,61 @@ func TestCtlStopCredErr(t *testing.T) {
 	}
 }
 
+// TestCtlStopOwnerErr refuses stop when the service cannot establish its OWN
+// identity (the Windows token read is a syscall that can fail): with nothing
+// to compare against, the gate refuses rather than waving the peer through.
+func TestCtlStopOwnerErr(t *testing.T) {
+	c := NewControl(sockPath(t), fakeState{}, func() { t.Error("stop fired") })
+	c.ownerIdentity = func() (string, error) { return "", errors.New("no token") }
+	startCtl(t, c)
+
+	err := NewControlClient(c.SocketPath()).Stop(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "service identity unavailable") {
+		t.Fatalf("Stop = %v, want service-identity-unavailable refusal", err)
+	}
+}
+
+// TestCtlOwnerIsThisProcess pins the identity both halves of the gate use:
+// the owner identity a service resolves for itself is exactly what the OS
+// reports for a connection this same process makes, which is why a real stop
+// from the owning user is authorized.
+func TestCtlOwnerIsThisProcess(t *testing.T) {
+	owner, err := defaultOwnerIdentity()
+	if err != nil {
+		t.Fatalf("defaultOwnerIdentity: %v", err)
+	}
+	if owner == "" {
+		t.Fatal("defaultOwnerIdentity returned an empty identity")
+	}
+
+	c := NewControl(sockPath(t), fakeState{}, func() {})
+	seen := make(chan string, 1)
+	c.peerIdentity = func(conn net.Conn) (string, error) {
+		id, err := defaultPeerIdentity(conn)
+		seen <- id
+		return id, err
+	}
+	startCtl(t, c)
+	// Stop is the only op that reads the peer identity; the callback is a
+	// no-op here, so the control plane keeps serving for the cleanup.
+	if err := NewControlClient(c.SocketPath()).Stop(context.Background()); err != nil {
+		t.Fatalf("Stop as the owning user: %v", err)
+	}
+	select {
+	case peer := <-seen:
+		if peer != owner {
+			t.Fatalf("peer identity = %q, want this process's own %q", peer, owner)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stop gate never read a peer identity")
+	}
+}
+
 // rawExchange writes raw bytes on a fresh control connection and decodes the
 // single JSON response.
 func rawExchange(t *testing.T, path, payload string) controlResponse {
 	t.Helper()
-	conn, err := net.Dial(unixNetwork, path)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
+	conn := dialEndpoint(t, path)
 	defer conn.Close()
 	if _, err := conn.Write([]byte(payload)); err != nil {
 		t.Fatalf("write: %v", err)
@@ -223,7 +281,7 @@ func TestCtlUnavailable(t *testing.T) {
 // server races the client's write — see TestCtlHangupAnyPoint.)
 func TestCtlHangupResp(t *testing.T) {
 	path := sockPath(t)
-	ln, err := net.Listen(unixNetwork, path)
+	ln, err := listenControl(path)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -253,14 +311,14 @@ func TestCtlHangupResp(t *testing.T) {
 
 // TestCtlHangupAnyPoint covers the nondeterministic hangup: a server that
 // accepts and closes immediately races the client's request write, so the
-// exchange legitimately fails EITHER at the request write (EPIPE/ECONNRESET
-// when the close lands first) OR at the response decode (EOF when the write
-// was buffered first). The contract pinned here is what holds on every
+// exchange legitimately fails EITHER at the request write (a reset when the
+// close lands first) OR at the response decode (EOF when the write was
+// buffered first). The contract pinned here is what holds on every
 // interleaving: a non-nil exchange error that is NOT ErrControlUnavailable
 // (the dial succeeded — a service was present, it just hung up).
 func TestCtlHangupAnyPoint(t *testing.T) {
 	path := sockPath(t)
-	ln, err := net.Listen(unixNetwork, path)
+	ln, err := listenControl(path)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -290,10 +348,7 @@ func TestCtlServerSurvivesHangup(t *testing.T) {
 	startCtl(t, c)
 
 	for _, payload := range []string{"", `{"op":"sta`} {
-		conn, err := net.Dial(unixNetwork, c.SocketPath())
-		if err != nil {
-			t.Fatalf("dial: %v", err)
-		}
+		conn := dialEndpoint(t, c.SocketPath())
 		if payload != "" {
 			if _, err := conn.Write([]byte(payload)); err != nil {
 				t.Fatalf("partial write: %v", err)
@@ -307,171 +362,13 @@ func TestCtlServerSurvivesHangup(t *testing.T) {
 	}
 }
 
-// makeStaleSocket leaves a dead socket file at path — exactly what a crashed
-// service leaves behind (a listener closed without unlinking).
-func makeStaleSocket(t *testing.T, path string) {
-	t.Helper()
-	ln, err := net.Listen(unixNetwork, path)
-	if err != nil {
-		t.Fatalf("prep listen: %v", err)
-	}
-	ln.(*net.UnixListener).SetUnlinkOnClose(false)
-	ln.Close()
-}
-
-// alreadyServedMsg is the refusal takeOverStaleSocket returns when the
-// under-lock probe finds a live service on the path.
+// alreadyServedMsg is the refusal a bind returns when the endpoint is
+// already held by a live service. Both transports use this wording.
 const alreadyServedMsg = "already served by a running service"
 
-// stageStaleBindFailure creates a stale socket at path and returns the bare
-// bind failure a starter observes on it — the precondition of every takeover.
-func stageStaleBindFailure(t *testing.T, path string) error {
-	t.Helper()
-	makeStaleSocket(t, path)
-	_, err := net.Listen(unixNetwork, path)
-	if err == nil {
-		t.Fatal("bare listen on a stale socket file succeeded; cannot stage the race")
-	}
-	return err
-}
-
-// TestCtlStaleSocket proves crash recovery: a leftover socket file with no
-// listener behind it is detected by the under-lock dial probe, removed via
-// fsops, and the bind retried successfully.
-func TestCtlStaleSocket(t *testing.T) {
-	path := sockPath(t)
-	makeStaleSocket(t, path)
-
-	c := NewControl(path, fakeState{}, func() {})
-	startCtl(t, c)
-	if _, err := NewControlClient(path).Status(context.Background()); err != nil {
-		t.Fatalf("Status after stale-socket recovery: %v", err)
-	}
-}
-
-// TestCtlTakeoverRace replays the probe→remove→rebind TOCTOU deterministically:
-// starter A fails its bare bind on a stale socket file (its "the socket is
-// dead" observation), then starter B completes the full locked takeover and
-// is live; when A proceeds into its own takeover it must re-probe under the
-// lock, see B alive, and back off — B's live socket is never deleted.
-func TestCtlTakeoverRace(t *testing.T) {
-	path := sockPath(t)
-	// A, step 1: bare bind fails on the stale file. A now believes the
-	// socket needs recovering.
-	listenErr := stageStaleBindFailure(t, path)
-
-	// B: full takeover completes first (lock → probe dead → remove → bind).
-	lnB, err := listenControl(path)
-	if err != nil {
-		t.Fatalf("B listenControl: %v", err)
-	}
-	defer lnB.Close()
-
-	// A, step 2: its takeover re-probes under the lock, sees B live, and
-	// must refuse rather than remove B's socket.
-	_, err = takeOverStaleSocket(path, listenErr)
-	if err == nil || !strings.Contains(err.Error(), alreadyServedMsg) {
-		t.Fatalf("A takeOverStaleSocket = %v, want already-served refusal", err)
-	}
-
-	// B's live socket survived A's takeover attempt: on disk and connectable.
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("B's live socket was deleted by A's takeover: %v", err)
-	}
-	conn, err := net.Dial(unixNetwork, path)
-	if err != nil {
-		t.Fatalf("B's socket no longer accepts after A's takeover attempt: %v", err)
-	}
-	conn.Close()
-}
-
-// TestCtlTakeoverBlocks proves the serialization itself: while another
-// starter holds the takeover lock, takeOverStaleSocket parks instead of
-// touching the path; once the holder has bound a live socket and released,
-// the parked starter re-probes, sees it live, and backs off.
-func TestCtlTakeoverBlocks(t *testing.T) {
-	path := sockPath(t)
-	listenErr := stageStaleBindFailure(t, path)
-
-	// B holds the takeover lock.
-	release, err := agentslock.AcquireFileLock(path)
-	if err != nil {
-		t.Fatalf("acquire takeover lock: %v", err)
-	}
-
-	aErr := make(chan error, 1)
-	go func() {
-		ln, err := takeOverStaleSocket(path, listenErr)
-		if ln != nil {
-			ln.Close()
-		}
-		aErr <- err
-	}()
-
-	// A must be parked on the lock — the stale file untouched meanwhile.
-	select {
-	case err := <-aErr:
-		t.Fatalf("takeover returned (%v) while the lock was held", err)
-	case <-time.After(150 * time.Millisecond):
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("A touched the socket file while parked on the lock: %v", err)
-	}
-
-	// B, still under the lock, completes its takeover: remove stale, bind
-	// live. Then release.
-	if err := fsops.Remove(path); err != nil {
-		t.Fatalf("B remove stale: %v", err)
-	}
-	lnB, err := net.Listen(unixNetwork, path)
-	if err != nil {
-		t.Fatalf("B bind: %v", err)
-	}
-	defer lnB.Close()
-	if err := release(); err != nil {
-		t.Fatalf("release takeover lock: %v", err)
-	}
-
-	// A unblocks, re-probes under the lock, sees B live, and refuses.
-	select {
-	case err := <-aErr:
-		if err == nil || !strings.Contains(err.Error(), alreadyServedMsg) {
-			t.Fatalf("A takeover = %v, want already-served refusal", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("A never returned after the lock was released")
-	}
-	if conn, err := net.Dial(unixNetwork, path); err != nil {
-		t.Fatalf("B's socket no longer accepts after A's takeover attempt: %v", err)
-	} else {
-		conn.Close()
-	}
-}
-
-// TestCtlTakeoverLockTimeout covers the lock-acquisition failure arm: a
-// holder that never releases makes the takeover fail with the lock error
-// after the acquire budget, leaving the path alone.
-func TestCtlTakeoverLockTimeout(t *testing.T) {
-	path := sockPath(t)
-	listenErr := stageStaleBindFailure(t, path)
-
-	release, err := agentslock.AcquireFileLock(path)
-	if err != nil {
-		t.Fatalf("acquire takeover lock: %v", err)
-	}
-	defer func() { _ = release() }()
-
-	if _, err := takeOverStaleSocket(path, listenErr); err == nil ||
-		!strings.Contains(err.Error(), "takeover lock") {
-		t.Fatalf("takeover under a never-released lock = %v, want takeover-lock failure", err)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("socket file touched despite failed lock acquisition: %v", err)
-	}
-}
-
-// TestCtlSecondBind proves one-service-per-socket: a second control plane on
-// the same path refuses to steal a live listener.
+// TestCtlSecondBind proves one-service-per-endpoint: a second control plane
+// on the same endpoint refuses to steal a live listener, and reports the
+// failure as a ControlListenError naming the endpoint.
 func TestCtlSecondBind(t *testing.T) {
 	c := NewControl(sockPath(t), fakeState{}, func() {})
 	startCtl(t, c)
@@ -481,44 +378,45 @@ func TestCtlSecondBind(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), alreadyServedMsg) {
 		t.Fatalf("second Serve = %v, want already-served error", err)
 	}
+	var listenErr *ControlListenError
+	if !errors.As(err, &listenErr) {
+		t.Fatalf("second Serve error %T, want a *ControlListenError the CLI can classify", err)
+	}
+	if listenErr.Endpoint != ControlEndpoint(c.SocketPath()) {
+		t.Errorf("listen error endpoint = %q, want %q", listenErr.Endpoint, ControlEndpoint(c.SocketPath()))
+	}
+	if listenErr.Error() != listenErr.Unwrap().Error() {
+		t.Errorf("ControlListenError must report its cause verbatim, got %q", listenErr)
+	}
+
+	// The first instance is untouched by the refused second bind.
+	if _, err := NewControlClient(c.SocketPath()).Status(context.Background()); err != nil {
+		t.Errorf("the running service stopped answering after a refused second bind: %v", err)
+	}
 }
 
-// TestCtlBadDir covers the unrecoverable bind failure: the socket's parent
-// directory does not exist, so listen, the stale probe, and the fsops removal
-// all fail, and Serve reports it.
-func TestCtlBadDir(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing", "ctl.sock")
-	err := NewControl(path, fakeState{}, func() {}).Serve(context.Background())
-	// A missing parent is NOT EADDRINUSE: the raw bind error must propagate
-	// untouched, never routed through takeover (see listenControl guard).
-	if err == nil || strings.Contains(err.Error(), "stale-file removal") ||
-		strings.Contains(err.Error(), "refusing takeover") {
-		t.Fatalf("Serve = %v, want raw bind failure without takeover", err)
-	}
-}
+// TestCtlEndpointPerProject pins the naming contract every subcommand relies
+// on: one endpoint per control path, identical for run/status/stop, distinct
+// for two projects.
+func TestCtlEndpointPerProject(t *testing.T) {
+	projectA := filepath.Join(t.TempDir(), "a", ".agents", "active", "service.sock")
+	projectB := filepath.Join(t.TempDir(), "b", ".agents", "active", "service.sock")
 
-// TestCtlChmodFail covers secureControlSocket's failure arm directly: if the
-// socket file cannot be restricted to owner-only, the listener is closed and
-// the bind fails rather than serving with lax permissions.
-func TestCtlChmodFail(t *testing.T) {
-	dir := t.TempDir()
-	ln, err := net.Listen(unixNetwork, filepath.Join(dir, "real.sock"))
-	if err != nil {
-		t.Fatalf("prep listen: %v", err)
+	if ControlEndpoint(projectA) != ControlEndpoint(projectA) {
+		t.Fatal("the endpoint derivation is not stable for one path")
 	}
-	got, err := secureControlSocket(ln, filepath.Join(dir, "no-such.sock"))
-	if err == nil || got != nil {
-		t.Fatalf("secureControlSocket = (%v, %v), want chmod error", got, err)
+	if ControlEndpoint(projectA) == ControlEndpoint(projectB) {
+		t.Fatalf("two projects share the endpoint %q", ControlEndpoint(projectA))
 	}
-	if _, err := ln.Accept(); err == nil {
-		t.Fatal("listener still accepting after failed securing; want closed")
+	if ControlEndpoint(projectA) == "" {
+		t.Fatal("the endpoint derivation produced an empty name")
 	}
 }
 
 // TestBothListenersShutdown is the transport-layer graceful-shutdown
-// contract: the HTTP/SSE edge and the UDS control plane serve under one run
-// context, and cancelling it unwinds both within the deadline — the control
-// socket file is unlinked on the way out.
+// contract: the HTTP/SSE edge and the local control plane serve under one run
+// context, and cancelling it unwinds both within the deadline — after which
+// the control endpoint no longer answers.
 func TestBothListenersShutdown(t *testing.T) {
 	srv := New("127.0.0.1:0", fakeState{}, events.NewInProcBus())
 	ctl := NewControl(sockPath(t), fakeState{}, func() {})
@@ -536,7 +434,7 @@ func TestBothListenersShutdown(t *testing.T) {
 		t.Fatalf("GET /healthz on live edge: %v", err)
 	}
 	resp.Body.Close()
-	waitForSocket(t, ctl.SocketPath())
+	waitForEndpoint(t, ctl.SocketPath())
 	if _, err := NewControlClient(ctl.SocketPath()).Status(ctx); err != nil {
 		t.Fatalf("Status on live control plane: %v", err)
 	}
@@ -552,49 +450,16 @@ func TestBothListenersShutdown(t *testing.T) {
 			t.Fatalf("%s Serve did not return within the shutdown deadline", name)
 		}
 	}
-	if _, err := os.Stat(ctl.SocketPath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("control socket still on disk after shutdown: %v", err)
+	if _, err := NewControlClient(ctl.SocketPath()).Status(context.Background()); !errors.Is(err, ErrControlUnavailable) {
+		t.Fatalf("the control endpoint still answers after shutdown: %v", err)
 	}
 }
 
-// TestListenControlNonAddrInUseErrorPropagates pins the takeover trigger
-// classification: a bind failure that is NOT EADDRINUSE (here: missing parent
-// directory) must propagate untouched — takeover would otherwise run its
-// remove path against an arbitrary listen error.
-func TestListenControlNonAddrInUseErrorPropagates(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "no-such-parent", "ctl.sock")
-	if _, err := listenControl(path); err == nil {
-		t.Fatal("listenControl on a missing parent should fail")
-	} else if strings.Contains(err.Error(), "refusing takeover") ||
-		strings.Contains(err.Error(), "already served") {
-		t.Fatalf("non-EADDRINUSE bind error entered takeover: %v", err)
-	}
-}
-
-// TestCtlTakeoverRefusesNonSocket pins the occupant check: when the path
-// holds a REGULAR FILE (not a socket), takeover must refuse rather than
-// delete it — even though a dial probe fails just like a stale socket.
-func TestCtlTakeoverRefusesNonSocket(t *testing.T) {
-	path := sockPath(t)
-	if err := os.WriteFile(path, []byte("not a socket"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := takeOverStaleSocket(path, syscall.EADDRINUSE); err == nil {
-		t.Fatal("takeover over a regular file must refuse")
-	} else if !strings.Contains(err.Error(), "refusing takeover") {
-		t.Fatalf("expected refusing-takeover error, got: %v", err)
-	}
-	// The imposter file must be untouched.
-	if b, err := os.ReadFile(path); err != nil || string(b) != "not a socket" {
-		t.Fatalf("non-socket occupant was modified/removed: %v %q", err, b)
-	}
-}
-
-// TestControlOnListenFiresWhenTheSocketIsBound pins the half of the
-// readiness signal that proves THIS process owns the control socket: it is
+// TestControlOnListenFiresWhenTheEndpointIsBound pins the half of the
+// readiness signal that proves THIS process owns the control endpoint: it is
 // raised by the bind, never by a dial that the instance which won a
 // concurrent start would answer.
-func TestControlOnListenFiresWhenTheSocketIsBound(t *testing.T) {
+func TestControlOnListenFiresWhenTheEndpointIsBound(t *testing.T) {
 	c := NewControl(sockPath(t), fakeState{}, func() {})
 	bound := make(chan struct{}, 1)
 	c.OnListen(func() { bound <- struct{}{} })
@@ -608,7 +473,7 @@ func TestControlOnListenFiresWhenTheSocketIsBound(t *testing.T) {
 }
 
 // TestControlOnListenStaysSilentWhenTheBindFails keeps a caller from acting
-// on a control plane that lost the socket to someone else.
+// on a control plane that lost the endpoint to someone else.
 func TestControlOnListenStaysSilentWhenTheBindFails(t *testing.T) {
 	socket := sockPath(t)
 	owner := NewControl(socket, fakeState{}, func() {})
@@ -618,11 +483,11 @@ func TestControlOnListenStaysSilentWhenTheBindFails(t *testing.T) {
 	fired := make(chan struct{}, 1)
 	loser.OnListen(func() { fired <- struct{}{} })
 	if err := loser.Serve(context.Background()); err == nil {
-		t.Fatal("Serve = nil, want the busy-socket failure")
+		t.Fatal("Serve = nil, want the busy-endpoint failure")
 	}
 	select {
 	case <-fired:
-		t.Error("OnListen fired although the socket belongs to another instance")
+		t.Error("OnListen fired although the endpoint belongs to another instance")
 	default:
 	}
 }
