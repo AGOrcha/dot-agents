@@ -12,7 +12,7 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { Miniflare } from 'miniflare';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -46,7 +46,9 @@ before(async () => {
 
   const script = await readFile(workerPath, 'utf8');
 
-  mf = new Miniflare({
+  // Miniflare 5 takes a new options shape; convertV4MiniflareOptions() is its
+  // official adapter for the v4 shape used below, so the fixture stays readable.
+  mf = new Miniflare(convertV4MiniflareOptions({
     modules: true,
     script,
     scriptPath: workerPath,
@@ -69,7 +71,7 @@ before(async () => {
       // Placeholder team domain -> verification fails closed (production posture).
       CF_ACCESS_TEAM_DOMAIN: 'REPLACE-ME.cloudflareaccess.com',
     },
-  });
+  }));
   // Touch the instance so startup errors surface in before().
   await mf.ready;
 });

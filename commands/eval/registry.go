@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
-	"github.com/AGOrcha/dot-agents/internal/config"
 	evalcore "github.com/AGOrcha/dot-agents/internal/eval"
 	"github.com/AGOrcha/dot-agents/internal/eval/gen/gencore"
 	gogen "github.com/AGOrcha/dot-agents/internal/eval/gen/golang"
@@ -21,68 +19,66 @@ import (
 // engine drives them all (see internal/eval/gen/gencore).
 var languageProfiles = []gencore.Profile{gogen.Profile, pygen.Profile, tsgen.Profile}
 
-// openReader is the seam that opens a read-only code-graph reader over the warm
-// knowledge-graph store. Production wiring is openWarmReader; tests replace it
+// openReader is the seam that opens a read-only code-graph reader over the
+// repository's code graph. Production wiring is openRepoReader; tests replace it
 // with an in-memory fixture reader so the gen/run pipelines are exercised
 // without a populated KG (the same fixture-reader pattern the harness and
 // generator tests use).
-var openReader = openWarmReader
+var openReader = openRepoReader
 
-// openWarmStore is the seam over the no-create read-only store open, so
-// openWarmReader's not-exist vs other-error classification is testable by
+// openRepoStore is the seam over the no-create read-only store open, so
+// openRepoReader's not-exist vs other-error classification is testable by
 // injecting a synthetic error rather than relying on OS-specific filesystem
 // error semantics (which differ between Unix ENOTDIR and Windows
 // ERROR_PATH_NOT_FOUND).
-var openWarmStore = graphstore.OpenSQLiteReadOnly
+var openRepoStore = graphstore.OpenSQLiteReadOnly
 
-// openWarmReader opens the warm SQLite code graph as a graphstore.CodeGraphReader
-// and returns it alongside a closer the caller must invoke when done. The DB
-// path mirrors `da kg`'s warm-store layout (<KG_HOME>/ops/graphstore.db).
+// openRepoReader opens the code graph of the repository at root as a
+// graphstore.CodeGraphReader and returns it alongside a closer the caller must
+// invoke when done.
 //
-// gen/run are read paths, so a missing store is an operator error — the code
-// graph has not been built — NOT a reason to create one. It opens through
+// It reads the repository's OWN graph (<root>/.code-review-graph/graph.db, the
+// database `da kg build` writes), not the shared warm store under KG_HOME. The
+// warm store is an append-only roll-up of every repository `da kg warm
+// --include-code` has been run in, so it mixes projects and keeps rows for
+// checkouts that no longer exist — and a generated task is handed to an agent,
+// which makes a seed from an unrelated project a leak, not just a wrong answer.
+// The per-repository graph cannot mix projects by construction.
+//
+// gen/run are read paths, so a missing graph is an operator error — it has not
+// been built — NOT a reason to create one. It opens through
 // graphstore.OpenSQLiteReadOnly (a `mode=ro`, creation-safe-by-construction
-// open) rather than the open-or-CREATE OpenSQLite, so an absent store can never
-// leave a useless empty graphstore.db behind regardless of timing. A missing
-// store surfaces as os.ErrNotExist, which maps to the actionable
-// build-the-graph message.
-func openWarmReader() (graphstore.CodeGraphReader, func() error, error) {
-	path := warmDBPath()
-	store, err := openWarmStore(path)
+// open) rather than the open-or-CREATE OpenSQLite, so an absent graph can never
+// leave a useless empty graph.db behind regardless of timing. A missing graph
+// surfaces as os.ErrNotExist, which maps to the actionable build-the-graph
+// message.
+func openRepoReader(root string) (graphstore.CodeGraphReader, func() error, error) {
+	path := repoGraphPath(root)
+	store, err := openRepoStore(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil, fmt.Errorf("eval: code graph not built at %s", path)
+			return nil, nil, fmt.Errorf("eval: no code graph at %s; run 'da kg build' in %s", path, root)
 		}
 		return nil, nil, fmt.Errorf("eval: open code graph: %w", err)
 	}
 	return store, store.Close, nil
 }
 
-// warmDBPath is the warm code-graph database path under the resolved KG home.
-func warmDBPath() string {
-	return filepath.Join(kgHome(), "ops", "graphstore.db")
+// repoGraphPath is the code-graph database path of the repository at root.
+func repoGraphPath(root string) string {
+	return graphstore.CRGDBPath(root)
 }
 
-// kgHome resolves the knowledge-graph home directory, honouring KG_HOME and
-// otherwise falling back to <user-home>/knowledge-graph — the same resolution
-// `da kg` uses so eval reads the graph the rest of the toolchain builds.
-func kgHome() string {
-	if v := os.Getenv("KG_HOME"); v != "" {
-		return v
-	}
-	home, _ := config.UserHomeDir()
-	return filepath.Join(home, "knowledge-graph")
-}
-
-// kgRegistry opens the warm code-graph reader and builds a generator registry
-// over it for every supported language. The returned closer releases the reader
-// and must be invoked by the caller (via closeReader) once generation is done.
-func kgRegistry() (*evalcore.Registry, func() error, error) {
-	reader, closeFn, err := openReader()
+// kgRegistry opens the code-graph reader for the repository at root and builds a
+// generator registry over it for every supported language. The returned closer
+// releases the reader and must be invoked by the caller (via closeReader) once
+// generation is done.
+func kgRegistry(root string) (*evalcore.Registry, func() error, error) {
+	reader, closeFn, err := openReader(root)
 	if err != nil {
 		return nil, nil, err
 	}
-	reg, err := buildRegistry(reader)
+	reg, err := buildRegistry(reader, root)
 	if err != nil {
 		closeReader(closeFn)
 		return nil, nil, err
@@ -91,16 +87,17 @@ func kgRegistry() (*evalcore.Registry, func() error, error) {
 }
 
 // buildRegistry constructs a generator registry backed by reader for every
-// profile in languageProfiles. Registration only wires the querier through each
-// generator (it issues no graph queries), so it succeeds for any non-nil reader.
-func buildRegistry(reader graphstore.CodeGraphReader) (*evalcore.Registry, error) {
+// profile in languageProfiles, scoped to the repository at root. Registration
+// only wires the querier and root through each generator (it issues no graph
+// queries), so it succeeds for any non-nil reader and non-empty root.
+func buildRegistry(reader graphstore.CodeGraphReader, root string) (*evalcore.Registry, error) {
 	q, err := kgquery.New(reader)
 	if err != nil {
 		return nil, fmt.Errorf("eval: %w", err)
 	}
 	reg := evalcore.NewRegistry()
 	for _, p := range languageProfiles {
-		if err := gencore.Register(reg, q, p); err != nil {
+		if err := gencore.Register(reg, q, p, root); err != nil {
 			return nil, fmt.Errorf("eval: register %s generator: %w", p.Language, err)
 		}
 	}

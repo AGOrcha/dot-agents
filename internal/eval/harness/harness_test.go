@@ -273,15 +273,18 @@ func TestRun_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("kgquery.New: %v", err)
 	}
+	// The fixture module is also the repository the generator is scoped to, so
+	// its foo/foo.go is a real file and the seed is eligible.
+	workdir := writeGoModule(t)
 	reg := eval.NewRegistry()
-	if err := gencore.Register(reg, q, gogen.Profile); err != nil {
+	if err := gencore.Register(reg, q, gogen.Profile, workdir); err != nil {
 		t.Fatalf("gencore.Register: %v", err)
 	}
 
 	inst := &sandbox.Instance{
 		RunID:      "eval-int-abc123",
 		RunDir:     t.TempDir(),
-		Workdir:    writeGoModule(t),
+		Workdir:    workdir,
 		BaseCommit: "0000000000000000000000000000000000000000",
 	}
 	fakeRun := &runner.FakeRunner{

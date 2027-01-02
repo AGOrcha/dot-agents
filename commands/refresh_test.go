@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/AGOrcha/dot-agents/commands/internal/lifecycle"
+	"github.com/AGOrcha/dot-agents/internal/agentslock"
 	"github.com/AGOrcha/dot-agents/internal/config"
 	"github.com/AGOrcha/dot-agents/internal/links"
 	"github.com/AGOrcha/dot-agents/internal/platform"
@@ -1619,5 +1620,73 @@ func TestRunRefresh_PackageFetchFailureLeavesExistingLinksIntact(t *testing.T) {
 
 	if _, err := os.Lstat(projected); err != nil {
 		t.Fatalf("a transient package fetch failure on refresh destroyed the installed link at %s: %v", projected, err)
+	}
+}
+
+// seedRefreshPackagesProject writes a manifest declaring one packages ref plus
+// a lock that already records it as a kind:artifact unit — the state a project
+// is in after `da install`, without performing a fetch.
+func seedRefreshPackagesProject(t *testing.T) string {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("AGENTS_HOME", filepath.Join(tmp, ".agents"))
+	projectPath := filepath.Join(tmp, "proj")
+	if err := os.MkdirAll(projectPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := &config.AgentsRC{
+		Version:  1,
+		Project:  "proj",
+		Sources:  []config.Source{{Type: "local", ID: "da-agc", Path: filepath.Join(tmp, "src")}},
+		Packages: []config.PackageRef{{Ref: "da-agc:skill/demo@1"}},
+	}
+	if err := rc.Save(projectPath); err != nil {
+		t.Fatal(err)
+	}
+	err := agentslock.Update(config.AgentsLockPath(projectPath), func(lf *agentslock.Lockfile) error {
+		return lf.SetSection(config.LockSectionUnits, map[string]config.LockedUnit{
+			"da-agc:skill/demo@1": {Kind: config.UnitKindArtifact, Digest: "sha256:" + strings.Repeat("b", 64)},
+		})
+	})
+	if err != nil {
+		t.Fatalf("seed lock: %v", err)
+	}
+	return projectPath
+}
+
+// TestHydrateRefreshPackages_DryRunPreviewsLockedUnits: a dry run resolves no
+// lock (ensureRes is nil), so without the read-only preview the projection
+// would be planned with an empty packages set and report pruning every
+// installed package link.
+func TestHydrateRefreshPackages_DryRunPreviewsLockedUnits(t *testing.T) {
+	projectPath := seedRefreshPackagesProject(t)
+
+	saved := Flags
+	Flags = GlobalFlags{Yes: true, DryRun: true}
+	defer func() { Flags = saved }()
+
+	units, participated, err := hydrateRefreshPackages(projectPath, "proj", nil)
+	if err != nil || !participated {
+		t.Fatalf("expected a participating dry-run preview, got participated=%v err=%v", participated, err)
+	}
+	if len(units) != 1 || units[0].Name != "demo" || units[0].Family != "skills" {
+		t.Fatalf("expected the locked packages unit in the preview, got %v", units)
+	}
+}
+
+// TestHydrateRefreshPackages_NilOutsideDryRunSkipsPass2 keeps the existing
+// contract for a manifest-less project or a failed pass-1: no preview, no
+// projection participation.
+func TestHydrateRefreshPackages_NilOutsideDryRunSkipsPass2(t *testing.T) {
+	projectPath := seedRefreshPackagesProject(t)
+
+	saved := Flags
+	Flags = GlobalFlags{Yes: true}
+	defer func() { Flags = saved }()
+
+	units, participated, err := hydrateRefreshPackages(projectPath, "proj", nil)
+	if err != nil || units != nil || participated {
+		t.Fatalf("expected a no-op outside dry-run, got units=%v participated=%v err=%v", units, participated, err)
 	}
 }

@@ -70,16 +70,34 @@ func mustQuerier(t *testing.T) *kgquery.Querier {
 
 func newGen(t *testing.T) *gencore.Generator {
 	t.Helper()
-	g, err := gencore.New(mustQuerier(t), Profile)
+	g, err := gencore.New(mustQuerier(t), Profile, repoWith(t, "pkg/foo/utils.py"))
 	if err != nil {
 		t.Fatalf("gencore.New: %v", err)
 	}
 	return g
 }
 
+// repoWith creates a throwaway repository root holding every named file. Seed
+// selection only considers symbols whose file exists in the repository under
+// evaluation, so a fixture's file has to be real for its node to be eligible.
+func repoWith(t *testing.T, files ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, f := range files {
+		p := filepath.Join(root, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir for %s: %v", f, err)
+		}
+		if err := os.WriteFile(p, []byte("x = 1\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", f, err)
+		}
+	}
+	return root
+}
+
 func TestProfile_Registers(t *testing.T) {
 	r := eval.NewRegistry()
-	if err := gencore.Register(r, mustQuerier(t), Profile); err != nil {
+	if err := gencore.Register(r, mustQuerier(t), Profile, t.TempDir()); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	if _, ok := r.Lookup(eval.LanguagePython); !ok {
@@ -124,18 +142,13 @@ var _ graphstore.CodeGraphReader = crgReader{}
 // "file::name") yields a repo-relative pytest dir and a clean symbol, with no
 // absolute path in the emitted spec.
 func TestGenerate_PyNormalizesAbsoluteCRGPaths(t *testing.T) {
-	repoRoot := t.TempDir()
-	t.Chdir(repoRoot)
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("Getwd: %v", err)
-	}
-	absFile := filepath.Join(wd, "internal", "eval", "utils.py")
+	root := repoWith(t, "internal/eval/utils.py")
+	absFile := filepath.Join(root, "internal", "eval", "utils.py")
 	q, err := kgquery.New(crgReader{absFile: absFile, qn: absFile + "::compute"})
 	if err != nil {
 		t.Fatalf("kgquery.New: %v", err)
 	}
-	g, err := gencore.New(q, Profile)
+	g, err := gencore.New(q, Profile, root)
 	if err != nil {
 		t.Fatalf("gencore.New: %v", err)
 	}
@@ -157,7 +170,7 @@ func TestGenerate_PyNormalizesAbsoluteCRGPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MarshalYAML: %v", err)
 	}
-	for _, needle := range []string{filepath.ToSlash(absFile), filepath.ToSlash(wd), "::"} {
+	for _, needle := range []string{filepath.ToSlash(absFile), filepath.ToSlash(root), "::"} {
 		if strings.Contains(string(data), needle) {
 			t.Errorf("emitted spec still contains absolute marker %q:\n%s", needle, data)
 		}

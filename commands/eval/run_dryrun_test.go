@@ -168,7 +168,7 @@ func TestRunDryRunInvalidLanguageErrors(t *testing.T) {
 func TestResolveTaskSpecNoGenerator(t *testing.T) {
 	swapOpenReader(t, fixtureOpenReader)
 	swapLanguageProfiles(t, nil)
-	if _, err := resolveTaskSpec(context.Background(), runOptions{language: "go"}); err == nil {
+	if _, err := resolveTaskSpec(context.Background(), t.TempDir(), runOptions{language: "go"}); err == nil {
 		t.Fatal("empty profiles should surface a missing-generator error")
 	}
 }
@@ -177,7 +177,7 @@ func TestResolveTaskSpecNoGenerator(t *testing.T) {
 // generate error.
 func TestResolveTaskSpecGenerateError(t *testing.T) {
 	swapOpenReader(t, fixtureOpenReader)
-	_, err := resolveTaskSpec(context.Background(), runOptions{language: "go", template: "no-such-template"})
+	_, err := resolveTaskSpec(context.Background(), t.TempDir(), runOptions{language: "go", template: "no-such-template"})
 	if err == nil {
 		t.Fatal("an unknown --template should surface a generate error")
 	}

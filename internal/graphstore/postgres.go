@@ -851,42 +851,82 @@ type pgRowScanner interface {
 	Scan(dest ...any) error
 }
 
-func pgScanNode(row pgRowScanner) (*GraphNode, error) {
-	var n GraphNode
-	var extraStr string
-	var modifiers *string
-	var signature *string
-	var communityID *int64
-	err := row.Scan(
-		&n.ID, &n.Kind, &n.Name, &n.QualifiedName, &n.FilePath,
-		&n.LineStart, &n.LineEnd, &n.Language, &n.ParentName,
-		&n.Params, &n.ReturnType, &modifiers, &n.IsTest,
-		&n.FileHash, &extraStr, &n.UpdatedAt, &signature, &communityID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	n.Extra = decodeExtra(extraStr)
-	n.Signature = derefString(signature)
-	n.CommunityID = derefInt64(communityID)
-	return &n, nil
+// pgNullableNode holds the `nodes` columns Postgres leaves nullable
+// (line_start, line_end, the five free-text columns, and the two code-graph
+// columns signature/community_id). Scanning a NULL straight into a string or
+// int field fails, so they are read as pointers and the zero value is
+// substituted — mirroring the SQLite reader's nullableNode.
+type pgNullableNode struct {
+	lineStart   *int
+	lineEnd     *int
+	communityID *int64
+	language    *string
+	parentName  *string
+	params      *string
+	returnType  *string
+	modifiers   *string
+	fileHash    *string
+	signature   *string
 }
 
-// derefString / derefInt64 read a nullable Postgres column into the
-// GraphNode zero value ("" / 0), matching the SQLite backend's sql.Null*
-// handling of the same two nullable columns.
-func derefString(p *string) string {
+// scan reads one node row through scanner into n, filling the nullable columns
+// via c. modifiers is consumed but not copied onto n: the reader has never
+// surfaced it.
+func (c *pgNullableNode) scan(scanner pgRowScanner, n *GraphNode) error {
+	var extraStr string
+	err := scanner.Scan(
+		&n.ID, &n.Kind, &n.Name, &n.QualifiedName, &n.FilePath,
+		&c.lineStart, &c.lineEnd, &c.language, &c.parentName,
+		&c.params, &c.returnType, &c.modifiers, &n.IsTest,
+		&c.fileHash, &extraStr, &n.UpdatedAt, &c.signature, &c.communityID,
+	)
+	if err != nil {
+		return err
+	}
+	n.LineStart = pgInt(c.lineStart)
+	n.LineEnd = pgInt(c.lineEnd)
+	n.Language = pgString(c.language)
+	n.ParentName = pgString(c.parentName)
+	n.Params = pgString(c.params)
+	n.ReturnType = pgString(c.returnType)
+	n.FileHash = pgString(c.fileHash)
+	n.Extra = decodeExtra(extraStr)
+	n.Signature = pgString(c.signature)
+	n.CommunityID = pgInt64(c.communityID)
+	return nil
+}
+
+// pgString dereferences a nullable text column, yielding "" for NULL.
+func pgString(p *string) string {
 	if p == nil {
 		return ""
 	}
 	return *p
 }
 
-func derefInt64(p *int64) int64 {
+// pgInt dereferences a nullable integer column, yielding 0 for NULL.
+func pgInt(p *int) int {
 	if p == nil {
 		return 0
 	}
 	return *p
+}
+
+// pgInt64 dereferences a nullable bigint column, yielding 0 for NULL.
+func pgInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func pgScanNode(row pgRowScanner) (*GraphNode, error) {
+	var n GraphNode
+	var c pgNullableNode
+	if err := c.scan(row, &n); err != nil {
+		return nil, err
+	}
+	return &n, nil
 }
 
 func pgCollectNodes(rows pgx.Rows) ([]GraphNode, error) {
@@ -920,7 +960,7 @@ func pgCollectEdges(rows pgx.Rows) ([]GraphEdge, error) {
 		if confidence != nil {
 			e.Confidence = *confidence
 		}
-		e.ConfidenceTier = derefString(tier)
+		e.ConfidenceTier = pgString(tier)
 		result = append(result, e)
 	}
 	return result, rows.Err()
@@ -1073,8 +1113,8 @@ func (s *PostgresStore) ReadCommunities() ([]CommunityRow, error) {
 			return nil, err
 		}
 		c.ParentID = parent
-		c.DominantLanguage = derefString(lang)
-		c.Description = derefString(desc)
+		c.DominantLanguage = pgString(lang)
+		c.Description = pgString(desc)
 		out = append(out, c)
 	}
 	return out, rows.Err()

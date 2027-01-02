@@ -77,21 +77,25 @@ da eval gen --language python --template add-test-coverage --out task.yaml
 | `--template` | Task template id: `impl-pure-fn` (default), `refactor-extract`, or `add-test-coverage`. |
 | `--out` | Write the `TaskSpec` YAML to this file (atomic write) instead of stdout. |
 
-> **Build the graph for *this* repo first.** `da eval gen` reads the **global**
-> knowledge-graph store at `$KG_HOME/ops/graphstore.db` — the same warm store
-> `da kg` maintains, not a repo-local one
-> ([`commands/eval/registry.go`](../commands/eval/registry.go): `warmDBPath` /
-> `kgHome`). Before generating, build (or warm) the graph for the repository you
-> are standing in with `da kg build` (or `da kg warm`); a store that was never
-> built fails with `eval: code graph not built at <path>`. Generation always
-> relativizes the graph's file paths against the **current working directory**
-> (`gencore.New` → `os.Getwd`), so if the global KG was last built for a
-> *different* checkout, `gen` fails loudly rather than emitting a spec against
-> foreign paths — its seed path "resolves outside the repository root"
-> ([`internal/eval/gen/gencore/normalize.go`](../internal/eval/gen/gencore/normalize.go)).
-> There is no per-repo override for generation today: `da eval gen` takes no
-> `--repo-dir`, and `da eval run`'s `--repo-dir` selects the sandbox source
-> checkout and run-output root, not the graph root generation resolves against.
+> **Build the graph for *this* repo first.** `da eval gen` reads the
+> repository's **own** code graph at `<repo>/.code-review-graph/graph.db` — the
+> database `da kg build` writes — not the shared warm store under `$KG_HOME`
+> ([`commands/eval/registry.go`](../commands/eval/registry.go):
+> `repoGraphPath`). The warm store rolls up every repository `da kg warm
+> --include-code` has been run in and keeps rows for checkouts that no longer
+> exist; a generated task goes to an agent, so seeding one from another project
+> would leak it. Without a graph, generation fails with `eval: no code graph at
+> <path>; run 'da kg build' in <repo>`.
+>
+> Seeds are further confined to the repository being evaluated: a symbol is
+> eligible only when its recorded file resolves to a file that exists there, so
+> deleted files and stale paths drop out. A graph built in a different checkout
+> of the same repository (a worktree, or a checkout that has moved) still works
+> — its recorded root is re-based onto the current one. If nothing resolves,
+> generation says so and names the command to run instead of emitting a spec
+> against foreign paths. `da eval gen` resolves the repository from the current
+> working directory; `da eval run`'s `--repo-dir` selects the graph, the sandbox
+> source checkout, and the run-output root together.
 
 ### `da eval run` — run one task end-to-end and score it
 

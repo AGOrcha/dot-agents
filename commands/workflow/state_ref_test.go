@@ -56,6 +56,67 @@ func gitAncestor(t *testing.T, repo, a, b string) bool {
 	return false
 }
 
+// TestStateRefReadsAreInProcessAndMatchPlumbing pins both halves of the state-ref
+// read path: the values must equal what `git rev-parse --verify --quiet` reports,
+// and producing them must spawn no `git` child. stateRefHead was the package's
+// single hottest git call (478 of 1283 spawns across the suite), so a regression
+// to the plumbing would be invisible except as wall-clock, which is what this
+// test makes visible. Not parallel: it reads the package-wide spawn counter.
+func TestStateRefReadsAreInProcessAndMatchPlumbing(t *testing.T) {
+	repo := seedStateRefRepo(t, config.WorkTrackingWriteToStateRef)
+	t.Setenv("AGENTS_HOME", t.TempDir())
+	chdirRepo(t, repo)
+
+	// An absent ref reads as "" — the first-write case.
+	if head := stateRefHead(repo); head != "" {
+		t.Fatalf("absent state ref must read as empty, got %q", head)
+	}
+	if err := runWorkflowAdvance(stateRefTestPlanID, "t1", "in_progress"); err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+
+	wantHead := gitOut(t, repo, "rev-parse", "--verify", "--quiet", stateRefName+"^{commit}")
+	wantTree := gitOut(t, repo, "rev-parse", "--verify", "--quiet", wantHead+"^{tree}")
+
+	resetGitSpawnCount()
+	head := stateRefHead(repo)
+	tree := stateRefCommitTree(repo, head)
+	if spawned := gitSpawnCount(); spawned != 0 {
+		t.Fatalf("state-ref reads spawned %d git child process(es), want 0", spawned)
+	}
+	if head != wantHead {
+		t.Fatalf("stateRefHead = %q, git rev-parse said %q", head, wantHead)
+	}
+	if tree != wantTree {
+		t.Fatalf("stateRefCommitTree = %q, git rev-parse said %q", tree, wantTree)
+	}
+
+	// An unknown or malformed commit reads as "", matching the plumbing's
+	// non-zero exit, and a path outside any repo reads as "" too.
+	if got := stateRefCommitTree(repo, "not-a-commit"); got != "" {
+		t.Fatalf("malformed commit must read as empty, got %q", got)
+	}
+	outside := t.TempDir()
+	if got := stateRefHead(outside); got != "" {
+		t.Fatalf("non-repo path must read as empty head, got %q", got)
+	}
+	if got := stateRefCommitTree(outside, wantHead); got != "" {
+		t.Fatalf("non-repo path must read as empty tree, got %q", got)
+	}
+
+	// Last: a ref that resolves but points at an object the repo does not
+	// have. `rev-parse --verify --quiet` fails on that too, so it must read
+	// as "" rather than handing the CAS a commit id that cannot be a parent.
+	// This rewrites the ref, so it stays at the end of the test.
+	refPath := filepath.Join(repo, ".git", "refs", "agents", "state")
+	if err := os.WriteFile(refPath, []byte(strings.Repeat("0", 39)+"1\n"), 0o644); err != nil {
+		t.Fatalf("write dangling ref: %v", err)
+	}
+	if got := stateRefHead(repo); got != "" {
+		t.Fatalf("dangling state ref must read as empty, got %q", got)
+	}
+}
+
 // TestRunWorkflowAdvance_MirrorsToStateRefWhenEnabled proves the git-ref CAS
 // write path (D9): with work_tracking.write_to=state-ref a status transition
 // ALSO writes the changed state file(s) to refs/agents/state, the working copy

@@ -11,13 +11,18 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20260719.1",
+    "@cloudflare/workers-types": "^5.20261229.1",
     "c8": "^12.0.0",
-    "tsx": "^4.23.1",
-    "typescript": "^5.9.3",
-    "wrangler": "^4.120.0"
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
   },
   "dependencies": {
-    "ajv": "^8.20.0"
+    "ajv": "^8.21.0"
+  },
+  "overrides": {
+    "ws": "^8.23.4",
+    "glob": "^15.0.21",
+    "minimatch": "^11.0.33"
   }
 }

@@ -39,7 +39,7 @@ const marp = join(binDir, process.platform === 'win32' ? 'marp.cmd' : 'marp');
 // Render mermaid at a high scale for crisp PNGs; Marp CSS (in the deck frontmatter)
 // constrains the displayed height so diagrams fit the fold.
 const MMDC_SCALE = '2';
-const MMDC_WIDTH = '1400';
+const MMDC_SIZE = '1400'; // longest side, before scaling
 const MMDC_THEME = 'default';
 const MMDC_BG = 'white';
 
@@ -98,7 +98,7 @@ function main() {
       '-b', MMDC_BG,
       '-t', MMDC_THEME,
       '-s', MMDC_SCALE,
-      '-w', MMDC_WIDTH,
+      '--size', MMDC_SIZE,
       '--quiet',
       ...(puppeteerCfg ? ['-p', puppeteerCfg] : []),
     ]);

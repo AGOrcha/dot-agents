@@ -233,9 +233,10 @@ CREATE INDEX IF NOT EXISTS idx_nodes_community ON nodes(community_id);
 // (nodes.community_id) and v9 (edges.confidence, edges.confidence_tier).
 //
 // They are applied as ALTER TABLE rather than folded into the CREATE above
-// for two reasons: an existing native database cannot be re-created, and
-// appending keeps the column ORDER identical to upstream's (`SELECT *`
-// positional scans in sqlite.go depend on it).
+// because an existing native database cannot be re-created. Appending also
+// keeps the column ORDER identical to upstream's, which no longer constrains
+// the reader — sqlite.go names its projections — but keeps a native database
+// and an upstream-written one schema-identical under the parity contract.
 var codeGraphAddedColumns = []struct {
 	table  string
 	column string

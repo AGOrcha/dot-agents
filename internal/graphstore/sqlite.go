@@ -437,8 +437,28 @@ func storeFileNodesEdgesTx(tx *sql.Tx, filePath string, nodes []NodeInfo, edges 
 // Code graph — read
 // ---------------------------------------------------------------------------
 
+// selectNodes and selectEdges are the explicit projections every code-graph read
+// starts from. They are NOT `SELECT *`: the same tables can carry columns this
+// reader does not consume — upstream code-review-graph databases predate the
+// native schema and may grow their own — and a star projection makes every read
+// of such a database fail with "expected N destination arguments in Scan".
+// Naming the columns pins the scan order to the columns scanNode/collectEdges
+// actually consume, so extra columns are simply ignored.
+//
+// The trailing four (nodes.signature, nodes.community_id, edges.confidence,
+// edges.confidence_tier) are part of the v2.3.8 parity surface, so they ARE
+// consumed: migrations.go guarantees they exist on every database this store
+// opens, native or upstream-written.
+const (
+	selectNodes = "SELECT id, kind, name, qualified_name, file_path, line_start, line_end, " +
+		"language, parent_name, params, return_type, modifiers, is_test, file_hash, extra, " +
+		"updated_at, signature, community_id FROM nodes"
+	selectEdges = "SELECT id, kind, source_qualified, target_qualified, file_path, line, " +
+		"extra, updated_at, confidence, confidence_tier FROM edges"
+)
+
 func (s *SQLiteStore) GetNode(qualifiedName string) (*GraphNode, error) {
-	row := s.db.QueryRow("SELECT * FROM nodes WHERE qualified_name=?", qualifiedName)
+	row := s.db.QueryRow(selectNodes+" WHERE qualified_name=?", qualifiedName)
 	n, err := scanNode(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -447,7 +467,7 @@ func (s *SQLiteStore) GetNode(qualifiedName string) (*GraphNode, error) {
 }
 
 func (s *SQLiteStore) GetNodesByFile(filePath string) ([]GraphNode, error) {
-	rows, err := s.db.Query("SELECT * FROM nodes WHERE file_path=?", filePath)
+	rows, err := s.db.Query(selectNodes+" WHERE file_path=?", filePath)
 	if err != nil {
 		return nil, err
 	}
@@ -456,7 +476,7 @@ func (s *SQLiteStore) GetNodesByFile(filePath string) ([]GraphNode, error) {
 }
 
 func (s *SQLiteStore) GetEdgesBySource(qualifiedName string) ([]GraphEdge, error) {
-	rows, err := s.db.Query("SELECT * FROM edges WHERE source_qualified=?", qualifiedName)
+	rows, err := s.db.Query(selectEdges+" WHERE source_qualified=?", qualifiedName)
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +485,7 @@ func (s *SQLiteStore) GetEdgesBySource(qualifiedName string) ([]GraphEdge, error
 }
 
 func (s *SQLiteStore) GetEdgesByTarget(qualifiedName string) ([]GraphEdge, error) {
-	rows, err := s.db.Query("SELECT * FROM edges WHERE target_qualified=?", qualifiedName)
+	rows, err := s.db.Query(selectEdges+" WHERE target_qualified=?", qualifiedName)
 	if err != nil {
 		return nil, err
 	}
@@ -507,7 +527,7 @@ func (s *SQLiteStore) queryEdgesBatch(batch []string) ([]GraphEdge, error) {
 	for j, q := range batch {
 		args[j] = q
 	}
-	query := "SELECT * FROM edges WHERE source_qualified IN (" + placeholders + ")"
+	query := selectEdges + " WHERE source_qualified IN (" + placeholders + ")"
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -540,7 +560,7 @@ func (s *SQLiteStore) SearchNodes(query string, limit int) ([]GraphNode, error) 
 	pattern := "%" + query + "%"
 	rows, err := s.queryContextGuarded(
 		ctx,
-		"SELECT * FROM nodes WHERE name LIKE ? OR qualified_name LIKE ? LIMIT ?",
+		selectNodes+" WHERE name LIKE ? OR qualified_name LIKE ? LIMIT ?",
 		pattern, pattern, limit,
 	)
 	if err != nil {
@@ -956,49 +976,65 @@ type nodeScanner interface {
 	Scan(dest ...any) error
 }
 
-// scanNode scans a `SELECT *` nodes row positionally. The column order is the
-// schema's declaration order, which is why migrations.go appends
-// signature/community_id via ALTER TABLE (upstream's own column order) instead
-// of inserting them mid-table: those two trailing destinations depend on it.
+// nullableNode holds the columns of `nodes` that the schema leaves nullable.
+// Databases da writes itself always populate them, but the code-review-graph
+// tool writes NULL for an absent parent scope, parameter list, return type or
+// modifier set — scanning those straight into a string field fails with
+// "converting NULL to string is unsupported". Reading them as nullable types
+// and taking the zero value for NULL keeps both shapes readable and leaves
+// da-written databases byte-identical in their results.
 //
-// Every column upstream leaves nullable is scanned through a sql.Null* and
-// flattened to the Go zero value. That is not defensive padding — it is what
-// lets the native store READ AN UPSTREAM-WRITTEN DATABASE, which the
+// signature and community_id are nullable for the same reason and carry the
+// same contract: the native backend reads them so an UPSTREAM-WRITTEN database
+// keeps its semantic-search signatures and community membership, which the
 // schema-parity contract and the Python-bridge rollback path both require.
-// Upstream really does store NULL there (see the release fixture's nodes:
-// parent_name, params, return_type and modifiers are null for most rows),
-// whereas the native writers always pass "" — so scanning straight into a
-// string works on our own rows and fails on theirs.
+type nullableNode struct {
+	lineStart   sql.NullInt64
+	lineEnd     sql.NullInt64
+	isTest      sql.NullInt64
+	communityID sql.NullInt64
+	language    sql.NullString
+	parentName  sql.NullString
+	params      sql.NullString
+	returnType  sql.NullString
+	modifiers   sql.NullString
+	fileHash    sql.NullString
+	extra       sql.NullString
+	signature   sql.NullString
+}
+
+// apply copies the scanned nullable columns onto n, substituting the zero
+// value for NULL. modifiers is scanned but deliberately not copied: the reader
+// has never surfaced it (the Postgres reader discards it the same way) and the
+// column is still listed so the scan stays aligned with selectNodes.
+func (c *nullableNode) apply(n *GraphNode) {
+	n.LineStart = int(c.lineStart.Int64)
+	n.LineEnd = int(c.lineEnd.Int64)
+	n.IsTest = c.isTest.Int64 != 0
+	n.Language = c.language.String
+	n.ParentName = c.parentName.String
+	n.Params = c.params.String
+	n.ReturnType = c.returnType.String
+	n.FileHash = c.fileHash.String
+	n.Extra = decodeExtra(c.extra.String)
+	n.Signature = c.signature.String
+	n.CommunityID = c.communityID.Int64
+}
+
 func scanNode(row nodeScanner) (*GraphNode, error) {
 	var n GraphNode
-	var isTest sql.NullInt64
-	var lineStart, lineEnd, communityID sql.NullInt64
-	var language, parentName, params, returnType sql.NullString
-	var modifiers, fileHash, extraStr, signature sql.NullString
+	var c nullableNode
 	err := row.Scan(
 		&n.ID, &n.Kind, &n.Name, &n.QualifiedName, &n.FilePath,
-		&lineStart, &lineEnd, &language, &parentName,
-		&params, &returnType, &modifiers, &isTest,
-		&fileHash, &extraStr, &n.UpdatedAt,
-		&signature, &communityID,
+		&c.lineStart, &c.lineEnd, &c.language, &c.parentName,
+		&c.params, &c.returnType, &c.modifiers, &c.isTest,
+		&c.fileHash, &c.extra, &n.UpdatedAt,
+		&c.signature, &c.communityID,
 	)
 	if err != nil {
 		return nil, err
 	}
-	n.LineStart = int(lineStart.Int64)
-	n.LineEnd = int(lineEnd.Int64)
-	n.Language = language.String
-	n.ParentName = parentName.String
-	n.Params = params.String
-	n.ReturnType = returnType.String
-	n.IsTest = isTest.Int64 != 0
-	n.FileHash = fileHash.String
-	n.Extra = decodeExtra(extraStr.String)
-	n.Signature = signature.String
-	n.CommunityID = communityID.Int64
-	// modifiers is read and discarded: the column exists for upstream schema
-	// parity but GraphNode exposes no field for it, and `SELECT *` still has
-	// to supply a destination for every column.
+	c.apply(&n)
 	return &n, nil
 }
 
@@ -1014,29 +1050,29 @@ func collectNodes(rows *sql.Rows) ([]GraphNode, error) {
 	return result, rows.Err()
 }
 
-// collectEdges scans `SELECT *` edges rows positionally. confidence and
+// collectEdges scans selectEdges rows positionally. confidence and
 // confidence_tier are the trailing columns migrations.go appends (upstream
 // schema v9); like the nullable columns before them they are scanned through
 // sql.Null* so a row written before the migration — or by upstream, which
 // leaves line/extra nullable — reads back as the Go zero value instead of
-// failing the scan. See scanNode for why that matters.
+// failing the scan. See nullableNode for why that matters.
 func collectEdges(rows *sql.Rows) ([]GraphEdge, error) {
 	var result []GraphEdge
 	for rows.Next() {
 		var e GraphEdge
 		var line sql.NullInt64
-		var extraStr, tier sql.NullString
+		var extra, tier sql.NullString
 		var confidence sql.NullFloat64
 		err := rows.Scan(
 			&e.ID, &e.Kind, &e.SourceQualified, &e.TargetQualified,
-			&e.FilePath, &line, &extraStr, &e.UpdatedAt,
+			&e.FilePath, &line, &extra, &e.UpdatedAt,
 			&confidence, &tier,
 		)
 		if err != nil {
 			return nil, err
 		}
 		e.Line = int(line.Int64)
-		e.Extra = decodeExtra(extraStr.String)
+		e.Extra = decodeExtra(extra.String)
 		e.Confidence = confidence.Float64
 		e.ConfidenceTier = tier.String
 		result = append(result, e)
@@ -1615,7 +1651,7 @@ func (s *SQLiteStore) SetNodeCommunity(id, communityID int64) error {
 }
 
 func (s *SQLiteStore) NodesWithoutSignature() ([]GraphNode, error) {
-	rows, err := s.db.Query("SELECT * FROM nodes WHERE signature IS NULL ORDER BY id")
+	rows, err := s.db.Query(selectNodes + " WHERE signature IS NULL ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -1639,7 +1675,7 @@ func (s *SQLiteStore) ReadNodesByKind(kinds []string) ([]GraphNode, error) {
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(kinds)), ",")
 	rows, err := s.db.Query(
-		"SELECT * FROM nodes WHERE kind IN ("+placeholders+") ORDER BY kind, id", args...)
+		selectNodes+" WHERE kind IN ("+placeholders+") ORDER BY kind, id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1681,7 +1717,7 @@ func (s *SQLiteStore) ReadNodesByID(ids []int64) ([]GraphNode, error) {
 // queryNodesIn runs one batch of ReadNodesByID's IN query.
 func (s *SQLiteStore) queryNodesIn(placeholders string, args []any) ([]GraphNode, error) {
 	rows, err := s.db.Query(
-		"SELECT * FROM nodes WHERE id IN ("+placeholders+") ORDER BY id", args...)
+		selectNodes+" WHERE id IN ("+placeholders+") ORDER BY id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1690,7 +1726,7 @@ func (s *SQLiteStore) queryNodesIn(placeholders string, args []any) ([]GraphNode
 }
 
 func (s *SQLiteStore) ReadNodesByCommunity(communityID int64) ([]GraphNode, error) {
-	rows, err := s.db.Query("SELECT * FROM nodes WHERE community_id = ? ORDER BY id", communityID)
+	rows, err := s.db.Query(selectNodes+" WHERE community_id = ? ORDER BY id", communityID)
 	if err != nil {
 		return nil, err
 	}
@@ -1699,7 +1735,7 @@ func (s *SQLiteStore) ReadNodesByCommunity(communityID int64) ([]GraphNode, erro
 }
 
 func (s *SQLiteStore) ReadAllNodes() ([]GraphNode, error) {
-	rows, err := s.db.Query("SELECT * FROM nodes ORDER BY id")
+	rows, err := s.db.Query(selectNodes + " ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -1708,7 +1744,7 @@ func (s *SQLiteStore) ReadAllNodes() ([]GraphNode, error) {
 }
 
 func (s *SQLiteStore) ReadAllEdges() ([]GraphEdge, error) {
-	rows, err := s.db.Query("SELECT * FROM edges ORDER BY id")
+	rows, err := s.db.Query(selectEdges + " ORDER BY id")
 	if err != nil {
 		return nil, err
 	}

@@ -282,7 +282,7 @@ func TestBuildHarnessInvalidLanguage(t *testing.T) {
 
 func TestBuildHarnessSandboxErrorClosesReader(t *testing.T) {
 	closed := false
-	swapOpenReader(t, func() (graphstore.CodeGraphReader, func() error, error) {
+	swapOpenReader(t, func(string) (graphstore.CodeGraphReader, func() error, error) {
 		return fixtureReader(), func() error { closed = true; return nil }, nil
 	})
 	swapSandbox(t, func(sandbox.Config) (sandbox.Sandbox, error) { return nil, errFixture })
@@ -439,7 +439,7 @@ func TestRunEvalCommandValidDifficultyWithTaskIgnored(t *testing.T) {
 
 func TestResolveGeneratorsTaskMode(t *testing.T) {
 	path := writeSpecFile(t, validSpec())
-	reg, lang, closeFn, err := resolveGenerators(runOptions{task: path})
+	reg, lang, closeFn, err := resolveGenerators(t.TempDir(), runOptions{task: path})
 	if err != nil {
 		t.Fatalf("resolveGenerators: %v", err)
 	}

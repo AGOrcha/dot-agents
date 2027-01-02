@@ -2,7 +2,6 @@ package gencore
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -18,19 +17,6 @@ import (
 // Python bridge or the kg-native scanner. A File node's identity is its bare
 // path and carries no separator.
 const crgSymbolSep = "::"
-
-// resolveRepoRoot returns the repository root the generator relativizes KG file
-// paths against. It mirrors commands/eval resolveRepoDir's default (the process
-// working directory), which is the repository `da eval gen` is invoked from and
-// the root the KG was built against. An unresolvable cwd yields "", which only
-// affects absolute-path normalization (relative KG paths never need a root).
-func resolveRepoRoot() string {
-	wd, err := os.Getwd()
-	if err != nil {
-		return ""
-	}
-	return wd
-}
 
 // normalizeSeed rewrites a seed's display- and emission-facing paths and symbol
 // names into a repo-relative, ingestion-independent form before spec assembly.
