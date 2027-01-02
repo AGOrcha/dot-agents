@@ -1,8 +1,9 @@
 name: Test macOS
 
-# Post-merge only. NEVER add a pull_request trigger: this workflow is meant to
-# move to a self-hosted Mac, and this repository is public, so a pull request
-# could then run its own code on that machine.
+# Post-merge only. NEVER add a pull_request trigger: this workflow runs on a
+# self-hosted Mac, and this repository is public, so a pull request could then
+# run its own code there. The runner group accepts only this file on master, and
+# each job gets a VM that is deleted afterwards.
 on:
   push:
     branches:
@@ -26,7 +27,9 @@ jobs:
   test:
     name: Test on macOS
     if: github.repository == 'AGOrcha/dot-agents' && github.ref == 'refs/heads/master'
-    runs-on: macos-latest
+    runs-on:
+      group: macos-postmerge
+      labels: da-macos
     timeout-minutes: 45
     steps:
       - name: Checkout
