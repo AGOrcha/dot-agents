@@ -155,10 +155,11 @@ record that matches nothing is reported as stale, judged only against the files 
 actually compiled so a `_windows.go` boundary keeps its record on every OS. execguard runs inside
 the test matrix on **every** OS.
 
-**Multi-OS test matrix.** The `test` job runs `go test` on `windows-latest`, `macos-latest`, and
-`ubuntu-latest` with `fail-fast: false`, so a POSIX/Windows divergence cannot slip through on the
-strength of one platform being green. The per-OS coverage profiles are merged (`gocovmerge`) and
-fed to the coverage gate, which then runs once over the union.
+**Multi-OS test matrix.** The `test` job runs `go test` on `windows-latest` and `ubuntu-latest` with
+`fail-fast: false`, so a POSIX/Windows divergence cannot slip through on the strength of one platform
+being green. The per-OS coverage profiles are merged (`gocovmerge`) and fed to the coverage gate,
+which then runs once over the union. macOS is tested after each merge to `master` by a separate
+workflow, so a macOS-only failure is found after merging and does not block a pull request.
 
 ### Plane 2 — verifier profiles dispatched by app_type
 
@@ -368,7 +369,7 @@ change against the spec's done criterion, not just "tests green." The consolidat
 **5. CI confirms mechanically.** On the PR, the merged-profile coverage gate confirms the new files
 are ≥ 95%, the Sonar gate confirms zero new issues, fsguard confirms no raw `os.*` mutators crept
 in, execguard confirms no unrecorded process spawn (and no git) crept in, and `go test` is green on
-all three OSes. Any red here still blocks the merge.
+Linux and Windows. Any red here still blocks the merge.
 
 **6. The merge produces ground truth, and the score reads it.** Once the commit is reachable from
 `master`, `da score run` computes the iteration's score: `landed = 1.0`, `verifier = 1.0`,

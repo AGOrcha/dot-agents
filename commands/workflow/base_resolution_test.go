@@ -485,12 +485,39 @@ func TestBranchMatchesTaskUppercaseBoundary(t *testing.T) {
 	}
 }
 
+// execFetchHelperEnv marks the re-executed test binary as the exec-fetch helper
+// child. Shelling this test binary keeps the exec fetch hermetic: no ambient
+// `printf`/shell binary is required, which also avoids the MSYS2 `printf.exe`
+// that the exec fetch used to resolve to on Windows.
+const execFetchHelperEnv = "DA_TEST_EXEC_FETCH_HELPER"
+
+// TestExecFetchHelperProcess is not a test: it is the child process that
+// TestAuthAwareFetcherExecBypassesTransport execs. Without the marker env var
+// it is a no-op, so a normal package run does nothing here.
+func TestExecFetchHelperProcess(t *testing.T) {
+	if os.Getenv(execFetchHelperEnv) != "1" {
+		return
+	}
+	_, _ = os.Stdout.WriteString("[]")
+	os.Exit(0)
+}
+
 // TestAuthAwareFetcherExecBypassesTransport proves the wired seam does not break
 // the default `gh` exec path: an exec fetch returns its stdout unchanged, the
 // HTTP transport (and thus the auth seam) is never consulted.
 func TestAuthAwareFetcherExecBypassesTransport(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locate test binary: %v", err)
+	}
+	t.Setenv(execFetchHelperEnv, "1")
+	// A deadline turns a stuck child into a failure of this test rather than a
+	// 10-minute package timeout; the success path never waits on it.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
 	f := newAuthAwareFetcher()
-	out, err := f.Fetch(context.Background(), events.FetchSpec{Argv: []string{"printf", "[]"}})
+	out, err := f.Fetch(ctx, events.FetchSpec{Argv: []string{self, "-test.run=^TestExecFetchHelperProcess$"}})
 	if err != nil {
 		t.Fatalf("exec fetch via auth-aware fetcher: %v", err)
 	}

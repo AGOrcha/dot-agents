@@ -25,7 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WebSocket transport. New `da observability login | sync | status` publishes local
   workflow telemetry to the endpoint configured in the `.agentsrc.json`
   `observability` block, resolving a `credential-ref` from the credential store over
-  HTTPS only. Events queue crash-safe in `.agents/active/obs-outbox/` and drain
+  HTTPS only. A stored credential is bound to the origin it was created for and is
+  never sent elsewhere, so a cloned repository cannot redirect it; credentials saved
+  by earlier dev builds have no origin and need `da observability login --from-env`
+  again. Events queue crash-safe in `.agents/active/obs-outbox/` and drain
   idempotently (server dedupes; `sync --full` rebuilds the remote from local
   `.agents/history/`); publishing is wired best-effort into `workflow checkpoint` /
   `verify record` and never changes a local command's exit. See
@@ -46,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Merged graph data now goes through postprocess.** Submodule graphs are merged before any derived state is computed, and one postprocess pass rebuilds flows, communities, and the FTS index over the merged rows — closing the trap where merged base tables sat next to an empty search index that still looked healthy.
 - **Merged rows are replaced, not accumulated.** A re-merge of the same submodule now clears its namespace first. `edges` carries no unique constraint, so an insert-only merge would have duplicated every submodule edge on a second merge and left symbols deleted upstream in the graph forever.
 - **No more cross-repository false edges.** CRG resolves edge endpoints by qualified name, so merging two repositories linked every `Button` to every other `Button`. Merged node names and both edge endpoints are now namespaced per repository, so an edge can only form where a real reference exists.
+- **`da workflow fanout` can no longer hang forever on its PR lookup.** The `pr_source` cycle that shells `gh pr list` ran with no deadline, so a stalled or input-waiting fetch command blocked the command indefinitely with no output. The cycle is now bounded (60s) and reports a timeout, and a cancelled exec fetch no longer waits forever on an output pipe a surviving child process still holds open.
 
 ## [0.5.0] - 2026-07-20
 

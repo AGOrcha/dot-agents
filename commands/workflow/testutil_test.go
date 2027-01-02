@@ -382,7 +382,7 @@ func marshalCheckpointFixture(t *testing.T, cp workflowCheckpoint) []byte {
 }
 
 // writeCheckpointFixture writes a checkpoint.yaml into the AGENTS_HOME context dir for the given project.
-func writeCheckpointFixture(t *testing.T, agentsHome, projectName, repo string, nextAction, verStatus, timestamp string) {
+func writeCheckpointFixture(t *testing.T, agentsHome, projectName, repo, nextAction, verStatus, timestamp string) {
 	t.Helper()
 	contextDir := filepath.Join(agentsHome, "context", projectName)
 	if err := os.MkdirAll(contextDir, 0755); err != nil {
@@ -653,7 +653,7 @@ func setupVerifierDispatchProject(t *testing.T, taskAppType, planDefaultAppType 
 	return dir
 }
 
-func loadFanoutBundle(t *testing.T, repo string, taskID string) delegationBundleYAML {
+func loadFanoutBundle(t *testing.T, repo, taskID string) delegationBundleYAML {
 	t.Helper()
 	c, err := loadDelegationContract(repo, taskID)
 	if err != nil {

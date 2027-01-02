@@ -346,9 +346,9 @@ func TestZeroDiffGateWithCapabilityLocks(t *testing.T) {
 
 	// (b) higher-allow-survives-lower-deny holds in the same multi-scope context:
 	// org (rank 4) granted Edit; team (rank 3) deny cannot subtract it.
-	cap := toolsAllow(mustResolveProfile(t, set, ProfileContext{Role: "reviewer", AppType: "go-cli", ScopeChain: chain}).Bundle)
-	if !reflect.DeepEqual(cap, []string{"Edit", "Read"}) {
-		t.Fatalf("tools_allow = %v, want [Edit Read] (org allow survives team deny in the gate fixture)", cap)
+	allow := toolsAllow(mustResolveProfile(t, set, ProfileContext{Role: "reviewer", AppType: "go-cli", ScopeChain: chain}).Bundle)
+	if !reflect.DeepEqual(allow, []string{"Edit", "Read"}) {
+		t.Fatalf("tools_allow = %v, want [Edit Read] (org allow survives team deny in the gate fixture)", allow)
 	}
 }
 

@@ -2050,6 +2050,46 @@ func stubAppTypeProfile(t *testing.T, byAppType map[string]config.AppTypeProfile
 	}
 }
 
+// assertAppTypeRejection asserts an invalid --app-type is rejected with an
+// error naming the offending value and listing the valid set.
+func assertAppTypeRejection(t *testing.T, runErr error, wantErrSub string) {
+	t.Helper()
+	if runErr == nil || !strings.Contains(runErr.Error(), wantErrSub) {
+		t.Fatalf("expected error containing %q, got: %v", wantErrSub, runErr)
+	}
+	if !strings.Contains(runErr.Error(), "go-cli") || !strings.Contains(runErr.Error(), "go-http-service") {
+		t.Errorf("error should list the valid app_type set, got: %v", runErr)
+	}
+}
+
+// assertAppTypeWarning asserts the no-profile warning is printed exactly when
+// no execution profile validated the value.
+func assertAppTypeWarning(t *testing.T, stdout string, wantWarn bool) {
+	t.Helper()
+	if wantWarn && !strings.Contains(stdout, "app_type") {
+		t.Errorf("expected a warning mentioning app_type on stdout, got: %q", stdout)
+	}
+	if !wantWarn && strings.Contains(stdout, "!") {
+		t.Errorf("unexpected warning when a profile validated the value: %q", stdout)
+	}
+}
+
+// assertPersistedAppType asserts the task's persisted app_type after an update.
+func assertPersistedAppType(t *testing.T, repo, planID, taskID, want string) {
+	t.Helper()
+	tf, err := loadCanonicalTasks(repo, planID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := taskIndexByID(tf, taskID)
+	if idx == -1 {
+		t.Fatalf("%s missing after update", taskID)
+	}
+	if tf.Tasks[idx].AppType != want {
+		t.Errorf("app_type = %q, want %q", tf.Tasks[idx].AppType, want)
+	}
+}
+
 // TestRunWorkflowTaskUpdate_AppType table-drives the --app-type validation
 // contract: a value in the resolved execution_profile's app_type set persists,
 // a value outside it errors listing the valid set, and (when no execution
@@ -2101,35 +2141,14 @@ func TestRunWorkflowTaskUpdate_AppType(t *testing.T) {
 			})
 
 			if c.wantErrSub != "" {
-				if runErr == nil || !strings.Contains(runErr.Error(), c.wantErrSub) {
-					t.Fatalf("expected error containing %q, got: %v", c.wantErrSub, runErr)
-				}
-				if !strings.Contains(runErr.Error(), "go-cli") || !strings.Contains(runErr.Error(), "go-http-service") {
-					t.Errorf("error should list the valid app_type set, got: %v", runErr)
-				}
+				assertAppTypeRejection(t, runErr, c.wantErrSub)
 				return
 			}
 			if runErr != nil {
 				t.Fatalf("runWorkflowTaskUpdate: %v", runErr)
 			}
-			if c.wantWarn && !strings.Contains(stdout, "app_type") {
-				t.Errorf("expected a warning mentioning app_type on stdout, got: %q", stdout)
-			}
-			if !c.wantWarn && strings.Contains(stdout, "!") {
-				t.Errorf("unexpected warning when a profile validated the value: %q", stdout)
-			}
-
-			tf, err := loadCanonicalTasks(repo, "wave-2")
-			if err != nil {
-				t.Fatal(err)
-			}
-			idx := taskIndexByID(tf, "t1")
-			if idx == -1 {
-				t.Fatal("t1 missing after update")
-			}
-			if tf.Tasks[idx].AppType != c.appType {
-				t.Errorf("app_type = %q, want %q", tf.Tasks[idx].AppType, c.appType)
-			}
+			assertAppTypeWarning(t, stdout, c.wantWarn)
+			assertPersistedAppType(t, repo, "wave-2", "t1", c.appType)
 		})
 	}
 }

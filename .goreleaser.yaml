@@ -138,6 +138,7 @@ homebrew_casks:
       signing:
         enabled: true
         key: "{{ .Env.HOMEBREW_TAP_GPG_KEY_ID }}"
+
     repository: &cask_repository
       owner: AGOrcha
       name: homebrew-tap

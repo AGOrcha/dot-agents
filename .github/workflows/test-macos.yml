@@ -1,0 +1,63 @@
+name: Test macOS
+
+# Post-merge only. NEVER add a pull_request trigger: this workflow is meant to
+# move to a self-hosted Mac, and this repository is public, so a pull request
+# could then run its own code on that machine.
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Let a running test finish. If several merges queue up behind it, GitHub keeps
+# only the newest.
+concurrency:
+  group: test-macos
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Test on macOS
+    if: github.repository == 'AGOrcha/dot-agents' && github.ref == 'refs/heads/master'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+
+      # TestCRGBridgeFreshBuildRealCRG needs the real CLI in a repo-root .venv.
+      - name: Set up code-review-graph (.venv)
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --quiet --upgrade pip
+          .venv/bin/python -m pip install --quiet code-review-graph
+
+      - name: Go vet
+        run: go vet ./...
+
+      # Postgres is covered on Linux and Windows; it has no macOS-specific code.
+      - name: Go test
+        run: go test -race -count=1 -timeout=600s ./...
+
+      - name: Build CLI
+        run: |
+          mkdir -p ./bin
+          go build -o ./bin/da ./cmd/da
+
+      # verify.sh builds its own isolated HOME, AGENTS_HOME, and KG_HOME.
+      - name: Test built CLI
+        run: bash scripts/verify.sh

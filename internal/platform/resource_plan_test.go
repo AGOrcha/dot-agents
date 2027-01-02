@@ -1705,7 +1705,7 @@ func makeAgentsBucketARegularFile(t *testing.T, agentsHome, scope string) {
 
 // testSharedAgentIntentBuilderCase runs one test case (has-entries, missing-bucket, or error)
 // for a named builder function with optional error fragment text.
-func testSharedAgentIntentBuilderCase(t *testing.T, name string, caseType string,
+func testSharedAgentIntentBuilderCase(t *testing.T, name, caseType string,
 	fn func(agentsHome string) ([]ResourceIntent, error), errFragment string) {
 	switch caseType {
 	case "has-entries":

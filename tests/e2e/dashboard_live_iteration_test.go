@@ -17,13 +17,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/AGOrcha/dot-agents/internal/dashboard/server"
+	"github.com/AGOrcha/dot-agents/internal/fsops"
 )
 
 // propagationBudget is the live-update latency ceiling this smoke asserts: a
@@ -83,8 +83,10 @@ func TestLiveIterationPropagatesToSSEClientWithinBudget(t *testing.T) {
 	// Emit the live iteration: a brand-new iter-1.yaml under the watched root,
 	// written AFTER the subscription is live so the fan-out has a subscriber.
 	// It did not exist at the watcher's startup baseline, so it publishes.
+	// The write is atomic, as in `da workflow checkpoint`: the watcher reads the
+	// record as soon as it appears.
 	start := time.Now()
-	if err := os.WriteFile(filepath.Join(iterLogDir, "iter-1.yaml"), []byte(liveIterationRecord), 0o644); err != nil {
+	if err := fsops.WriteFileAtomic(filepath.Join(iterLogDir, "iter-1.yaml"), []byte(liveIterationRecord)); err != nil {
 		t.Fatalf("write iteration record: %v", err)
 	}
 

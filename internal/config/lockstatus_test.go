@@ -13,7 +13,7 @@ import (
 var fixedNudgeInstant = time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC)
 
 // seedUnits writes a units-model lockfile for the project under test.
-func seedUnits(t *testing.T, repo string, digest string, units map[string]LockedUnit) {
+func seedUnits(t *testing.T, repo, digest string, units map[string]LockedUnit) {
 	t.Helper()
 	if err := WriteUnitsLock(repo, UnitsLock{Units: units, InputsDigest: digest}); err != nil {
 		t.Fatalf("WriteUnitsLock: %v", err)
