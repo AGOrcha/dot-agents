@@ -16,6 +16,11 @@ and each section below links to the guide that explains the area in depth. Run
 > persistent but not uniformly honored — see the
 > [Global Flag Contract](GLOBAL_FLAG_CONTRACT.md) for per-command support.
 
+> `--help` is the authority on flag semantics, not this page: every closed-set
+> flag lists its allowed values inline, and every command on the agent loop's
+> critical path carries worked examples. See the
+> [CLI Help Conventions](CLI_HELP_CONVENTIONS.md) for how that text is authored.
+
 ## Project Management
 
 | Command | Description |
@@ -82,6 +87,11 @@ behavior, and it is why there is no per-path policy knob.
 To opt out entirely, set `"gitignore_projections": false` in `.agentsrc.json`.
 The next `install`/`refresh` removes the block (leaving your own ignore rules
 untouched) and stops maintaining it. Omitting the key means enabled.
+
+The knob is read from this project's own flat `.agentsrc.json`, not the
+resolved/extended effective config — there is no resolution round-trip before
+the check. This is deliberate: it means a broken or missing `extends` layer
+can never silently turn the block off underneath you.
 
 ## Worktrees
 
@@ -293,8 +303,8 @@ drain idempotently, so a publish failure never changes a local command's result.
 | Command | Description |
 |---------|-------------|
 | `observability status` | Report the configured endpoint's reachability + authentication (resolves the credential-ref; refuses a non-HTTPS endpoint before resolving) |
-| `observability sync` | Drain the observability outbox to the endpoint (server dedupes); `--full` replays local `.agents/history/` to rebuild the remote read model |
-| `observability login --from-env` | Store the service-token credential (`CF_OBS_CLIENT_ID` / `CF_OBS_CLIENT_SECRET`) in the credential store |
+| `observability sync` | Drain the observability outbox to the endpoint (server dedupes); `--full` replays local `.agents/history/` to rebuild the remote read model; `--dry-run` counts what would be sent without sending it |
+| `observability login --from-env` | Store the service-token credential (`CF_OBS_CLIENT_ID` / `CF_OBS_CLIENT_SECRET`) in the credential store, bound to the configured endpoint's origin; it is never sent to any other origin |
 
 Publishing is wired best-effort into `workflow checkpoint` / `verify record`. See
 [cf-access-bootstrap.md](cf-access-bootstrap.md) for the Cloudflare Access apps and
@@ -338,14 +348,37 @@ structured project memory, bridge queries, and code-to-note context.
 | Command | Description |
 |---------|-------------|
 | `kg build` | Full code graph build (re-parse all files via code-review-graph) |
+| `kg build --no-recurse-submodules` | Index the workspace root only; skipped member repositories are still reported |
 | `kg update` | Incremental code graph update (changed files only) |
-| `kg code-status` | Show code graph stats (nodes, edges, languages) |
+| `kg code-status` | Show code graph stats (nodes, edges, languages, per-root breakdown) |
 | `kg changes` | Detect change impact in the current diff |
 | `kg impact [file...]` | Show blast radius for given files (or current diff) |
 | `kg flows` | List detected execution flows |
 | `kg communities` | List detected code communities |
 | `kg postprocess` | Rebuild flows, communities, and FTS index |
 | `kg link add\|list\|remove` | Manage note→code symbol cross-references |
+
+In a workspace, `kg build` indexes every member repository as well as the root
+and merges their graphs under a per-repository namespace
+(`<member-path>::<qualified-name>`), then runs one postprocess pass over the
+merged result. A member is either a gitlink **submodule** the root's index
+tracks, or a plain **nested repository** — a checkout inside the root's working
+tree that the index does not mention at all, which is what a workspace whose
+members were cloned rather than submodule-added is made of. `kg code-status`
+reports the counts per root and names each root's kind.
+
+A member that is present in the checkout but absent from the graph — an
+uninitialized submodule, or a member a build never reached — puts the graph in
+the `incomplete` state rather than `ready`, and `--require-graph` consumers
+refuse it. Two things are *not* incomplete: a member the build indexed and
+found no symbols in, and one excluded with `--no-recurse-submodules` (which
+excludes nested repositories too). Each build records which roots it covered
+(`.code-review-graph/da-workspace.json`) so later status reads can tell those
+apart from a root that was never looked at; both are still named in the
+per-root breakdown.
+
+An incremental `kg update` covers the workspace root only — run `kg build` to
+refresh member repositories.
 
 ## Sync
 

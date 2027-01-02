@@ -25,7 +25,7 @@ func (p *parser) parseVarLength(edge *EdgePattern) error {
 	if p.cur().kind != tokNumber {
 		return fmt.Errorf("dsl: variable-length pattern needs an explicit bound at offset %d (no unbounded *)", p.cur().pos)
 	}
-	min, err := strconv.Atoi(p.next().text)
+	lower, err := strconv.Atoi(p.next().text)
 	if err != nil {
 		return fmt.Errorf("dsl: invalid variable-length lower bound: %w", err)
 	}
@@ -38,11 +38,11 @@ func (p *parser) parseVarLength(edge *EdgePattern) error {
 	if p.cur().kind != tokNumber {
 		return fmt.Errorf("dsl: variable-length pattern needs an explicit upper bound at offset %d", p.cur().pos)
 	}
-	max, err := strconv.Atoi(p.next().text)
+	upper, err := strconv.Atoi(p.next().text)
 	if err != nil {
 		return fmt.Errorf("dsl: invalid variable-length upper bound: %w", err)
 	}
-	edge.VarMin, edge.VarMax = min, max
+	edge.VarMin, edge.VarMax = lower, upper
 	return nil
 }
 

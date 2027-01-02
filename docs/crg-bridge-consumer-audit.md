@@ -62,10 +62,11 @@ removes together: [A] Python subprocess bridge, [B] crg-bridge mirror adapter.
 
 [A] Legacy Python CRG subprocess bridge  (internal/graphstore/crg.go: CRGBridge)
     Definition site      : internal/graphstore/crg.go (+ crg_venv_unix.go / crg_venv_windows.go)
-    Production consumers  : 2 file(s)
+    Production consumers  : 3 file(s)
       commands/kg/backend.go  (1 ref-lines)
+      internal/graphstore/crg_tool_bridge.go  (1 ref-lines)
       internal/graphstore/mcp_server.go  (1 ref-lines)
-    Test-only consumers  : 10 file(s)
+    Test-only consumers  : 14 file(s)
     STATUS: LIVE / load-bearing — da kg code ops + MCP server route here.
 
 [B] Migration-only crg-bridge mirror adapter  (internal/adapters/builtin/crg-bridge/)
@@ -220,6 +221,31 @@ almost every real repository routes to the bridge**, and the native cutover
 serves Go-only repositories. That is why §11.4 bridge removal stays blocked,
 and why the bridge is retained as a working dependency rather than as a
 formality.
+
+### Workspace coverage: member repositories are a bridge-side surface
+
+The submodule-blindness fix (`internal/graphstore`: `PlanWorkspace`,
+`MemberRepo`/`RootKind`, the static-SQL merge, and the per-root readiness
+attribution behind `CRGStatus.Roots`) is orchestration the **CRG backend**
+performs: it builds one graph per repository root, merges the member graphs
+into the workspace graph under a per-repository scope, and postprocesses once
+over the merged rows. `da kg code-status` renders that breakdown, and a member
+repository present in the checkout but absent from the graph downgrades
+readiness to `incomplete` instead of reporting READY over a fraction of the
+code.
+
+The kg-native engine does not reproduce that orchestration. It scans a single
+tree and either includes or excludes files that live inside a nested
+repository (`internal/codegraph`, `excludeSubmodules`), so a native build
+covers member sources in ONE unscoped graph and reports no per-root
+breakdown. `da kg build --no-recurse-submodules` is honoured by both backends;
+the CLI answers the recursion question explicitly in either direction, so
+neither backend inherits upstream's skip-by-default.
+
+This is a genuine observable difference, recorded here rather than smoothed
+over: per-root attribution and the `incomplete` readiness state are bridge
+work today, and closing them natively is Phase B alongside the language
+coverage gap above.
 
 ## [B] `crg-bridge` mirror adapter — zero consumers (removable in isolation)
 

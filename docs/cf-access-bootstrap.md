@@ -32,7 +32,10 @@ Workers verify the CF Access JWT `aud` claim against the app's audTag below.
     `cd infra/cloudflare && terraform output -raw obs_service_token_client_secret`.
     Load it into the credstore via `da observability login` (task o8) — id `agorcha-obs`,
     kind `cf-access-service-token` — into `~/.config/da/credentials.json` (0600). Never
-    commit it or write it to `.agentsrc.json`.
+    commit it or write it to `.agentsrc.json`. Login binds the pair to the configured
+    endpoint's origin and the client refuses to send it elsewhere. A pair stored without an
+    origin is refused: run login again, or for CI add
+    `"origin": "https://obs.agorcha.dev"` to the credential JSON.
 
 ## Provisioning / apply
 

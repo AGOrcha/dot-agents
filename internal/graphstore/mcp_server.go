@@ -253,7 +253,7 @@ func (s *MCPServer) Serve(r io.Reader, w io.Writer) error {
 // buildRPCResponse assembles a JSON-RPC response from a dispatch result and
 // error, normalizing typed *rpcError values and falling back to an internal
 // error code for anything else.
-func buildRPCResponse(id json.RawMessage, result json.RawMessage, rpcErr error) rpcResponse {
+func buildRPCResponse(id, result json.RawMessage, rpcErr error) rpcResponse {
 	resp := rpcResponse{JSONRPC: "2.0", ID: id}
 	if rpcErr == nil {
 		resp.Result = result

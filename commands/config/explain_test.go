@@ -53,7 +53,7 @@ func testDeps() Deps {
 // via HOME so cfg.AgentsHome resolves under t.TempDir. Running explain through
 // the real auto-lock seam therefore writes the units lock under the temp
 // project — never the developer's real home.
-func withRepoLayer(t *testing.T, repoBody string, userBody string) string {
+func withRepoLayer(t *testing.T, repoBody, userBody string) string {
 	t.Helper()
 	root := t.TempDir()
 	// Isolate ~/.agents to <root>/home/.agents

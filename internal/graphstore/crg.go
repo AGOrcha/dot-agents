@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +44,11 @@ type CRGBridge struct {
 	// Bin is the path to the code-review-graph executable. If empty,
 	// DiscoverCRGBin() is called to auto-detect it.
 	Bin string
+	// runner overrides how per-root builds and postprocess passes are
+	// executed. Production leaves it nil (the bridge shells out to Bin);
+	// tests inject a runner to drive the multi-root build without the Python
+	// CRG installed.
+	runner crgRunner
 }
 
 // NewCRGBridge returns a CRGBridge rooted at repoRoot, auto-detecting the CRG
@@ -249,8 +255,16 @@ type BuildOptions struct {
 	// for an empty value), PostprocessMinimal or PostprocessNone.
 	Postprocess string
 	// RecurseSubmodules is upstream's tri-state: nil defers to the
-	// CRG_RECURSE_SUBMODULES environment variable, non-nil forces
-	// `git ls-files --recurse-submodules` on or off.
+	// CRG_RECURSE_SUBMODULES environment variable, non-nil forces the
+	// caller's choice.
+	//
+	// It also governs whether the build descends into the repository's
+	// member repositories — gitlink submodules and plain nested checkouts
+	// alike. The default recurses: a workspace build that ignored its
+	// members would index a fraction of the code and still report success.
+	// Opting out does not hide them — every member is reported as
+	// explicitly excluded in the build's workspace plan and in the
+	// readiness status.
 	RecurseSubmodules *bool
 	// EmbeddingProvider and EmbeddingModel request an explicit post-build
 	// embedding refresh. Upstream requires BOTH: supplying one alone is a
@@ -479,6 +493,23 @@ type CRGOperationReport struct {
 	Warnings            []string `json:"warnings,omitempty"`
 
 	*ResolverStats
+
+	// The three fields below are dot-agents' workspace overlay, not
+	// upstream's: upstream has no notion of a build that spans several
+	// repository roots. They are omitted entirely for a single-repository
+	// build, so an upstream-shaped consumer sees upstream's document.
+
+	// Workspace is the resolved set of indexed roots and skipped members.
+	// It is present whenever the repository could be enumerated, so a caller
+	// can always see what the reported counts actually cover.
+	Workspace *WorkspacePlan `json:"workspace,omitempty"`
+	// Merged reports the rows folded in from member-repository graphs.
+	Merged *MergeStats `json:"merged,omitempty"`
+	// EnumerationError is set when the repository could not be enumerated at
+	// all (not a git checkout, git unavailable). The build still ran over the
+	// given root, but nothing can be said about its members — which is a fact
+	// the caller has to see rather than infer from a missing Workspace.
+	EnumerationError string `json:"enumeration_error,omitempty"`
 }
 
 // EmbeddingRefreshWarning is the exact string upstream records when a caller
@@ -500,15 +531,23 @@ func EmbeddingRefreshWarnings(provider, model string) []string {
 	return nil
 }
 
+// rootFor resolves an option set's repository-root override against the root
+// the bridge was constructed with. One spelling, so the build, the workspace
+// plan, the merge and the coverage record can never disagree about which
+// repository a call is operating on.
+func (b *CRGBridge) rootFor(override string) string {
+	if override == "" {
+		return b.RepoRoot
+	}
+	return override
+}
+
 // buildArgs assembles `code-review-graph build`'s argv from the option set,
 // forwarding upstream's flags verbatim. The postprocess LEVEL is expressed
 // the way the CLI expresses it: --skip-postprocess for "none", --skip-flows
 // for "minimal", nothing for "full".
 func (b *CRGBridge) buildArgs(command, repoRoot, level, provider, model string) []string {
-	if repoRoot == "" {
-		repoRoot = b.RepoRoot
-	}
-	args := []string{command, crgFlagRepo, repoRoot}
+	args := []string{command, crgFlagRepo, b.rootFor(repoRoot)}
 	switch NormalizePostprocessLevel(level) {
 	case PostprocessNone:
 		args = append(args, "--skip-postprocess")
@@ -524,21 +563,166 @@ func (b *CRGBridge) buildArgs(command, repoRoot, level, provider, model string) 
 	return args
 }
 
+// crgRunner is the subprocess seam the workspace build drives: one CRG build
+// per root, then one postprocess over the merged superproject graph. Tests
+// substitute a runner that seeds graph databases directly so the multi-root
+// orchestration is exercised without the Python CRG installed.
+type crgRunner interface {
+	buildRoot(root string, opts BuildOptions) ([]byte, error)
+	postprocessRoot(root string, opts PostprocessOptions) error
+}
+
+// activeRunner returns the injected runner, defaulting to the bridge itself
+// (which shells out to the CRG binary).
+func (b *CRGBridge) activeRunner() crgRunner {
+	if b.runner != nil {
+		return b.runner
+	}
+	return b
+}
+
+// buildRoot runs `code-review-graph build` against one repository root.
+func (b *CRGBridge) buildRoot(root string, opts BuildOptions) ([]byte, error) {
+	return b.runCaptured(b.buildArgs(
+		"build", root, opts.Postprocess, opts.EmbeddingProvider, opts.EmbeddingModel)...)
+}
+
+// postprocessRoot rebuilds derived state (flows, communities, FTS) for root as
+// part of a build. It goes through PostprocessReport — and therefore through
+// runCaptured, the same execution path the build itself uses — so this pass
+// inherits the Python-entrypoint wrapper that forces SQLite autocommit (it
+// writes derived tables) and invokes the interpreter directly, where a console
+// script with a stale shebang cannot fail a build that would otherwise have
+// succeeded.
+func (b *CRGBridge) postprocessRoot(root string, opts PostprocessOptions) error {
+	opts.RepoRoot = root
+	_, err := b.PostprocessReport(opts)
+	return err
+}
+
 // BuildReport runs `code-review-graph build` and returns upstream's result
 // shape. The CLI prints one machine-recognisable line per build, so the
 // counters come from that line rather than from a loose scrape of the whole
 // transcript; everything the CLI does not print (the derived-view counters,
 // the resolver blocks) is left ABSENT rather than guessed, which is exactly
 // what a rollback path should report.
+//
+// In a workspace the build is workspace-wide: the root and every initialized
+// member repository are built, the member graphs are merged into the root
+// graph under a per-repository scope, and postprocess runs once over the
+// merged result. Postprocess is deliberately deferred to the end — merging
+// base rows after a postprocess pass would leave the FTS index, flows, and
+// communities describing only the root repository while the graph "looked"
+// complete.
 func (b *CRGBridge) BuildReport(opts BuildOptions) (*CRGOperationReport, error) {
-	args := b.buildArgs("build", opts.RepoRoot, opts.Postprocess, opts.EmbeddingProvider, opts.EmbeddingModel)
-	out, err := b.runCaptured(args...)
+	root := b.rootFor(opts.RepoRoot)
+	plan, planErr := PlanWorkspace(root, recurseMembers(opts.RecurseSubmodules))
+	memberRoots := plan.MemberRoots()
+
+	// Root build. When member graphs still have to be merged in, defer
+	// postprocess until after the merge rather than running it twice.
+	rootOpts := opts
+	if len(memberRoots) > 0 {
+		rootOpts.Postprocess = PostprocessNone
+	}
+	out, err := b.activeRunner().buildRoot(root, rootOpts)
 	if err != nil {
 		return nil, classifyCRGRunError("build", err, out)
 	}
+
+	merged, mergeErr := b.buildAndMergeMembers(root, memberRoots, opts)
+	if mergeErr != nil {
+		return nil, mergeErr
+	}
+	if planErr == nil {
+		// Record what this build covered BEFORE any readiness read:
+		// readiness distinguishes "never looked at" from "looked and found
+		// nothing" (and from "deliberately excluded") using this record.
+		if err := writeCoverage(root, plan); err != nil {
+			return nil, fmt.Errorf("record workspace coverage: %w", err)
+		}
+	}
+
 	report := parseCRGBuildOutput(out)
+	report.Merged = merged
+	report.applyWorkspace(plan, planErr)
 	report.Warnings = append(report.Warnings, EmbeddingRefreshWarnings(opts.EmbeddingProvider, opts.EmbeddingModel)...)
 	return report, nil
+}
+
+// mergeWriteDSN carries the write pragmas every merge connection needs.
+// busy_timeout matches the rest of this package's writers (see sqlite.go): a
+// concurrent MCP server or a parallel `da kg` holding the database must make
+// the merge wait, not fail — the per-root builds that precede it are minutes
+// of work to redo.
+const mergeWriteDSN = "?_pragma=busy_timeout(5000)"
+
+// mergeMemberGraph folds one member repository's graph into the workspace
+// graph at root, on a connection of its own. A fresh handle per member keeps
+// a failed merge (a rolled-back transaction, an undone ATTACH) from reaching
+// the next one, so a failure is always attributed to the member that caused
+// it.
+func mergeMemberGraph(root string, member WorkspaceRoot) (MergeStats, error) {
+	db, err := sql.Open("sqlite", CRGDBPath(root)+mergeWriteDSN)
+	if err != nil {
+		return MergeStats{}, fmt.Errorf("open workspace graph: %w", err)
+	}
+	defer db.Close()
+	return MergeGraphDB(db, CRGDBPath(member.AbsPath), member.Scope)
+}
+
+// applyWorkspace attaches the resolved root plan, or — when the repository
+// could not be enumerated at all — records why, so a build that silently
+// covered the root alone cannot pass for a normal single-repo build.
+func (r *CRGOperationReport) applyWorkspace(plan WorkspacePlan, planErr error) {
+	if planErr != nil {
+		r.EnumerationError = planErr.Error()
+		return
+	}
+	planCopy := plan
+	r.Workspace = &planCopy
+}
+
+// buildAndMergeMembers builds each member-repository root under root, merges
+// its graph into the workspace graph under the member's scope, and then runs
+// the single postprocess pass that rebuilds derived state over the merged
+// rows. It returns nil stats when there is nothing to merge.
+func (b *CRGBridge) buildAndMergeMembers(root string, memberRoots []WorkspaceRoot, opts BuildOptions) (*MergeStats, error) {
+	if len(memberRoots) == 0 {
+		return nil, nil
+	}
+	// Member graphs are merged before any derived state is computed, so each
+	// member build skips its own postprocess: the only postprocess that
+	// matters runs over the merged workspace graph below.
+	memberOpts := BuildOptions{Postprocess: PostprocessNone}
+	merged := &MergeStats{}
+	for _, member := range memberRoots {
+		out, buildErr := b.activeRunner().buildRoot(member.AbsPath, memberOpts)
+		if buildErr != nil {
+			return nil, classifyCRGRunError("build "+member.Path, buildErr, out)
+		}
+		stats, mergeErr := mergeMemberGraph(root, member)
+		if mergeErr != nil {
+			return nil, fmt.Errorf("merge %s %s: %w", member.Kind, member.Path, mergeErr)
+		}
+		merged.Nodes += stats.Nodes
+		merged.Edges += stats.Edges
+	}
+	// The merged graph's derived state is rebuilt at the level the caller
+	// asked for: "none" skips it entirely, "minimal" keeps signatures and the
+	// FTS index but no flows or communities.
+	level := NormalizePostprocessLevel(opts.Postprocess)
+	if level == PostprocessNone {
+		return merged, nil
+	}
+	derived := level == PostprocessFull
+	if err := b.activeRunner().postprocessRoot(root, PostprocessOptions{
+		Flows:       &derived,
+		Communities: &derived,
+	}); err != nil {
+		return nil, fmt.Errorf("postprocess merged graph: %w", err)
+	}
+	return merged, nil
 }
 
 // Build triggers a full graph rebuild via `code-review-graph build`.
@@ -616,6 +800,183 @@ type CRGStatus struct {
 	State   string `json:"state"`
 	Ready   bool   `json:"ready"`
 	Message string `json:"message,omitempty"`
+	// Roots breaks the counts down per indexed repository — the workspace root
+	// first, then every member repository detected in the checkout. It is
+	// populated only for workspaces; a repository with no members has a single
+	// implicit root and omits it.
+	Roots []RootStatus `json:"roots,omitempty"`
+}
+
+// RootStatus is one repository's contribution to the graph.
+type RootStatus struct {
+	// Path is the root's path relative to the workspace root ("." for the
+	// workspace root itself).
+	Path string `json:"path"`
+	// Kind names what this root is, so an operator reading the breakdown can
+	// tell a gitlink submodule from a plain nested checkout.
+	Kind RootKind `json:"kind"`
+	// Nodes and Files are the rows in the graph attributed to this root.
+	Nodes int `json:"nodes"`
+	Files int `json:"files"`
+	// Indexed reports whether this root contributed anything to the graph.
+	Indexed bool `json:"indexed"`
+	// Note explains a root that is present in the checkout but absent from
+	// the graph.
+	Note string `json:"note,omitempty"`
+}
+
+// applyWorkspaceReadiness attributes the graph's rows to the workspace root
+// and each member repository, and downgrades readiness when a member exists
+// in the checkout but contributed nothing.
+//
+// This is the honest-readiness rule: a build that indexed 2 of 885 files
+// because it never descended into the members must not report READY. When git
+// cannot enumerate (not a repo, git unavailable) or the repository has no
+// members, the status is left exactly as the single-repo path produced it.
+func (b *CRGBridge) applyWorkspaceReadiness(status *CRGStatus, db *sql.DB) {
+	members, err := DiscoverMemberRepos(b.RepoRoot)
+	if err != nil || len(members) == 0 {
+		return
+	}
+	counts, err := countRootRows(db, b.RepoRoot, members)
+	if err != nil {
+		return
+	}
+	coverage := readCoverage(b.RepoRoot)
+	roots := []RootStatus{{
+		Path:    ".",
+		Kind:    RootKindSuperproject,
+		Nodes:   counts[superprojectRoot].Nodes,
+		Files:   counts[superprojectRoot].Files,
+		Indexed: counts[superprojectRoot].Nodes > 0,
+	}}
+	var missing []string
+	for _, member := range members {
+		root := rootStatusFor(member, counts[member.Path], coverage)
+		if !root.Indexed && !coverage.excluded(member.Path) {
+			missing = append(missing, fmt.Sprintf("%s (%s)", member.Path, member.Kind))
+		}
+		roots = append(roots, root)
+	}
+	status.Roots = roots
+	if len(missing) == 0 {
+		return
+	}
+	status.Ready = false
+	status.State = CRGReadinessIncomplete
+	status.Message = fmt.Sprintf("member repositories detected but not indexed: %s — check them out "+
+		"(uninitialized submodules: 'git submodule update --init --recursive') and rerun 'da kg build', "+
+		"or rebuild with --no-recurse-submodules to declare them out of scope; until then, queries against "+
+		"these paths return nothing", strings.Join(missing, ", "))
+}
+
+// rootStatusFor renders one member repository's row attribution, explaining an
+// empty root in terms the operator can act on.
+//
+// A root the last build deliberately covered is reported as indexed even at
+// zero rows: the build looked and found no symbols (a docs-only or
+// unsupported-language member), which is a complete answer, not a missing one.
+// A root the last build was told to exclude is reported as excluded. Only a
+// root that is genuinely absent counts as missing.
+func rootStatusFor(member MemberRepo, count rootCount, coverage buildCoverage) RootStatus {
+	root := RootStatus{
+		Path: member.Path, Kind: member.Kind,
+		Nodes: count.Nodes, Files: count.Files, Indexed: count.Nodes > 0,
+	}
+	switch {
+	case root.Indexed:
+		return root
+	case coverage.excluded(member.Path):
+		root.Note = "excluded from the last build (--no-recurse-submodules)"
+	case coverage.indexed(member.Path):
+		root.Indexed = true
+		root.Note = "indexed; no symbols found in this repository"
+	case !member.Initialized:
+		root.Note = SkipReasonUninitialized
+	default:
+		root.Note = "present in the checkout but absent from the graph"
+	}
+	return root
+}
+
+// superprojectRoot is the key rootCount uses for rows belonging to no member
+// repository — the workspace root's own code.
+const superprojectRoot = "."
+
+// rootCount is one root's share of the graph.
+type rootCount struct {
+	Nodes int
+	Files int
+}
+
+// countRootRows attributes every node row to exactly one root in a single
+// pass.
+//
+// Exclusivity is what makes nested members add up: `a/b`'s rows also sit under
+// `a`'s path prefix, so counting each root independently would count them
+// twice and could drive the workspace root's share negative. The CASE arms are
+// emitted deepest-path-first and SQLite takes the first that matches, so each
+// row lands in its innermost root and the workspace root keeps exactly what no
+// member claimed.
+//
+// Rows are matched by the scope prefix the merge stamps onto qualified names,
+// and by file path (absolute or workspace-root-relative). Path comparison is
+// done on a slash-normalized copy so a graph written with either separator
+// style — CRG on Windows, or an external aggregator — attributes the same.
+func countRootRows(db *sql.DB, repoRoot string, members []MemberRepo) (map[string]rootCount, error) {
+	ordered := make([]MemberRepo, len(members))
+	copy(ordered, members)
+	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i].Path) > len(ordered[j].Path) })
+
+	counts, err := queryRootCounts(db, repoRoot, ordered, true)
+	if err == nil {
+		return counts, nil
+	}
+	// A graph whose nodes table has no qualified_name column (an older or
+	// reduced schema) can still be attributed by file path alone. Falling back
+	// keeps the readiness check working instead of dropping it on a schema
+	// difference.
+	return queryRootCounts(db, repoRoot, ordered, false)
+}
+
+// queryRootCounts runs the single-pass attribution. withQualifiedName selects
+// whether the merge's scope prefix participates in the match.
+func queryRootCounts(db *sql.DB, repoRoot string, ordered []MemberRepo, withQualifiedName bool) (map[string]rootCount, error) {
+	var arms strings.Builder
+	var args []any
+	for _, member := range ordered {
+		if withQualifiedName {
+			arms.WriteString(" WHEN instr(qualified_name, ?) = 1 OR instr(norm_path, ?) = 1 OR instr(norm_path, ?) = 1 THEN ?")
+			args = append(args, member.Path+scopeSeparator)
+		} else {
+			arms.WriteString(" WHEN instr(norm_path, ?) = 1 OR instr(norm_path, ?) = 1 THEN ?")
+		}
+		args = append(args, filepath.ToSlash(member.AbsPath(repoRoot))+"/", member.Path+"/", member.Path)
+	}
+	selected := "file_path, replace(file_path, '\\', '/') AS norm_path"
+	if withQualifiedName {
+		selected += ", qualified_name"
+	}
+	query := `WITH attributed AS (SELECT ` + selected + ` FROM nodes)
+	SELECT CASE` + arms.String() + ` ELSE ? END AS root, COUNT(*), COUNT(DISTINCT file_path)
+	FROM attributed GROUP BY root`
+	args = append(args, superprojectRoot)
+
+	rows, err := db.Query(query, args...) //nolint:gosec // the query is assembled from bound placeholders only
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]rootCount{}
+	for rows.Next() {
+		var root string
+		var c rootCount
+		if err := rows.Scan(&root, &c.Nodes, &c.Files); err != nil {
+			return nil, err
+		}
+		counts[root] = c
+	}
+	return counts, rows.Err()
 }
 
 // LastUpdatedOrNever renders the nullable timestamp for human output.
@@ -703,6 +1064,12 @@ func (b *CRGBridge) Status() (*CRGStatus, error) {
 	}
 	applyVCSStatus(status, b.RepoRoot, metadata)
 	applyCRGReadiness(status)
+	// Only a graph that otherwise reads as ready can be DOWNGRADED to
+	// incomplete: an unbuilt or locked graph already tells the operator to
+	// act, and attributing rows it does not have would say nothing.
+	if status.Ready {
+		b.applyWorkspaceReadiness(status, db)
+	}
 	return status, nil
 }
 
@@ -740,6 +1107,11 @@ const (
 	CRGReadinessReady        = "ready"
 	CRGReadinessBusyOrLocked = "busy_or_locked"
 	CRGReadinessError        = "error"
+	// CRGReadinessIncomplete means the graph was built and has rows, but a
+	// repository root that exists in the checkout (a submodule) is not in it.
+	// Queries still work; they silently under-report, which is why this is not
+	// `ready`.
+	CRGReadinessIncomplete = "incomplete"
 )
 
 func (b *CRGBridge) runCaptured(args ...string) ([]byte, error) {

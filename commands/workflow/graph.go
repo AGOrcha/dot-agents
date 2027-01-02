@@ -333,8 +333,8 @@ func graphSearchNoteEntry(graphHome, sub, name, q string) (GraphBridgeResult, st
 }
 
 // graphSearchSubdir appends matching results from one notes/<sub> directory.
-// Stops once results reaches the cap.
-func graphSearchSubdir(graphHome, sub, q string, seen map[string]bool, results *[]GraphBridgeResult, cap int) {
+// Stops once results reaches limit.
+func graphSearchSubdir(graphHome, sub, q string, seen map[string]bool, results *[]GraphBridgeResult, limit int) {
 	dir := filepath.Join(graphHome, "notes", sub)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -350,7 +350,7 @@ func graphSearchSubdir(graphHome, sub, q string, seen map[string]bool, results *
 		}
 		seen[id] = true
 		*results = append(*results, result)
-		if len(*results) >= cap {
+		if len(*results) >= limit {
 			return
 		}
 	}

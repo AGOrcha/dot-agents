@@ -104,18 +104,14 @@ jobs:
           #    For jsign/quill/cosign, require BOTH a *_VERSION and a *_SHA256 env
           #    var so the fetched bytes are pinned and verified.
           for tool in JSIGN QUILL; do
-            if grep -Eqi "${tool}_VERSION" "${WF}"; then
-              if ! grep -Eqi "${tool}_SHA256" "${WF}"; then
-                flag "${tool} is version-pinned but has no ${tool}_SHA256 checksum; pin version + sha256 together."
-              fi
+            if grep -Eqi "${tool}_VERSION" "${WF}" && ! grep -Eqi "${tool}_SHA256" "${WF}"; then
+              flag "${tool} is version-pinned but has no ${tool}_SHA256 checksum; pin version + sha256 together."
             fi
           done
 
           # A signing tool pulled by curl must be checksum-verified (sha256sum -c).
-          if grep -Eqi 'curl[^\n]*(jsign|quill)' "${WF}"; then
-            if ! grep -Eq 'sha256sum[[:space:]]+-c' "${WF}"; then
-              flag "a signing tool is fetched via curl but no 'sha256sum -c' verification is present."
-            fi
+          if grep -Eqi 'curl[^\n]*(jsign|quill)' "${WF}" && ! grep -Eq 'sha256sum[[:space:]]+-c' "${WF}"; then
+            flag "a signing tool is fetched via curl but no 'sha256sum -c' verification is present."
           fi
 
           if [ "${fail}" -ne 0 ]; then
@@ -152,7 +148,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # macOS runs after merge in test-macos.yml. Hosted macOS runners are
+        # often unavailable, and one that never starts would skip the coverage
+        # gate and Sonar scan below.
+        os: [windows-latest, ubuntu-latest]
 
     steps:
       - name: Checkout
@@ -173,7 +172,7 @@ jobs:
       # TEST_PG_URL is set, lazyPostgresDSN connects to it directly and never
       # touches Docker/testcontainers (postgres_container_test.go:48). We
       # provision a native Postgres per-OS so coverage of postgres.go is
-      # uniform across the whole matrix — no Colima, no Docker-on-macOS.
+      # uniform across the whole matrix.
       # OpenPostgres self-creates its schema via CREATE TABLE IF NOT EXISTS,
       # so an empty reachable database is all each runner needs.
       - name: Start Postgres (Linux — Docker)
@@ -188,24 +187,6 @@ jobs:
             fi
             sleep 1
           done
-          echo "TEST_PG_URL=postgres://test:test@localhost:5432/graphstore?sslmode=disable" >> "$GITHUB_ENV"
-
-      - name: Start Postgres (macOS — Homebrew)
-        if: runner.os == 'macOS'
-        run: |
-          brew install postgresql@16
-          brew services start postgresql@16
-          pg_prefix="$(brew --prefix postgresql@16)"
-          export PATH="${pg_prefix}/bin:$PATH"
-          for _ in $(seq 1 30); do
-            if pg_isready -h localhost >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
-          done
-          createuser -s test 2>/dev/null || true
-          psql -d postgres -c "ALTER USER test WITH PASSWORD 'test';" 2>/dev/null || true
-          createdb -O test graphstore 2>/dev/null || true
           echo "TEST_PG_URL=postgres://test:test@localhost:5432/graphstore?sslmode=disable" >> "$GITHUB_ENV"
 
       - name: Start Postgres (Windows — preinstalled service)
@@ -237,7 +218,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y jq
 
-      # macOS and Windows GitHub-hosted images ship jq preinstalled; install
+      # The Windows GitHub-hosted image ships jq preinstalled; install
       # is only needed on Linux. The verify step below is the cross-OS guard.
       - name: Verify jq installed
         run: jq --version
@@ -292,6 +273,21 @@ jobs:
       # ride a green test suite into master.
       - name: FS-helpers guard (raw os.* fs-mutators outside fsops)
         run: go run ./tools/fsguard ./...
+
+      # Mechanically enforces the process-execution policy: every os/exec +
+      # execabs Command/CommandContext/LookPath site in shipping Go needs an
+      # exact record in tools/execguard/ledger.go naming the file, function,
+      # executable, and why no in-process API exists. Git is categorically
+      # unallowable — go-git v6 is vendored and already carries the worktree,
+      # remote, and code-graph Git reads — and is rejected outright inside the
+      # cutover-locked packages (internal/graphstore, internal/codegraph,
+      # internal/gitwt, internal/gitremote), so a re-added `git ls-files` /
+      # `git diff` shell-out there cannot be allowlisted. Runs before the
+      # coverage gate so the regression can't ride a green test suite into
+      # master. See tools/execguard/main.go for the policy and main_test.go for
+      # the decision table.
+      - name: Exec guard (os/exec + execabs spawn policy; git is never approvable)
+        run: go run ./tools/execguard ./...
 
       - name: Go test
         run: go test $GO_TEST_FLAGS -covermode=atomic -coverprofile="coverage-${{ matrix.os }}.out" ./...

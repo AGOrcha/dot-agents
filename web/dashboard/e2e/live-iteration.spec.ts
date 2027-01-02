@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { writeFileSync } from 'node:fs'
+import { renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
@@ -69,6 +69,16 @@ function requireEnv(name: string): string {
   const value = process.env[name]
   if (!value) throw new Error(`${name} is required for the live-iteration smoke`)
   return value
+}
+
+/**
+ * Write iter-N.yaml the way `da` does, by renaming a finished file into place:
+ * the watcher reads the record as soon as it appears.
+ */
+function writeIteration(iterlogDir: string, iterN: number, sessionId: string): void {
+  const path = join(iterlogDir, `iter-${iterN}.yaml`)
+  writeFileSync(`${path}.tmp`, iterationRecord(iterN, sessionId))
+  renameSync(`${path}.tmp`, path)
 }
 
 /** A minimal but schema-valid iter-N.yaml record the watcher will publish. */
@@ -148,7 +158,7 @@ test.describe('t12 live iteration → dashboard within the 2s budget', () => {
 
     // Emit the live iteration: a fresh iter-<n>.yaml under the watched root.
     const { iterN, sessionId } = freshIteration('sess-live')
-    writeFileSync(join(iterlogDir, `iter-${iterN}.yaml`), iterationRecord(iterN, sessionId))
+    writeIteration(iterlogDir, iterN, sessionId)
 
     // The budget gate: the browser must receive the frame within 2s of the write.
     await page.waitForFunction(() => (window.__liveSSE?.received.length ?? 0) > 0, undefined, {
@@ -185,7 +195,7 @@ test.describe('t12 live iteration → dashboard within the 2s budget', () => {
     // file busts the cache on the very next GET /runs — no dependency on the
     // (un-mounted) live hook. The new run row must then render.
     const { iterN, sessionId } = freshIteration('sess-refetch')
-    writeFileSync(join(iterlogDir, `iter-${iterN}.yaml`), iterationRecord(iterN, sessionId))
+    writeIteration(iterlogDir, iterN, sessionId)
 
     await page.reload()
     await expect(page.getByTestId(`run-row-${sessionId}`)).toBeVisible({ timeout: 5000 })

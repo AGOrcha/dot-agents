@@ -27,6 +27,18 @@ func commandJSON(cmd *cobra.Command) bool {
 
 const warmStoreOpenErrFmt = "open warm store: %w"
 
+// noRecurseSubmodulesFlag opts a build out of indexing the repository's member
+// repositories — gitlink submodules and plain nested checkouts alike. It
+// exists so the exclusion is a deliberate, visible choice — the default
+// indexes them, because a workspace build that quietly covered the root alone
+// is the defect this flag's absence used to be.
+const noRecurseSubmodulesFlag = "no-recurse-submodules"
+
+// incompleteGraphTitle heads every warning about a graph that is missing a
+// repository root. One spelling so build, update, and the readiness gate all
+// name the same condition.
+const incompleteGraphTitle = "Code graph is incomplete"
+
 // ── Phase 6C: kg sync ─────────────────────────────────────────────────────────
 
 // runKGSync is a thin wrapper: git pull (or push) followed by kg lint.
@@ -153,7 +165,8 @@ func runKGBuild(cmd *cobra.Command, _ []string) error {
 		ui.Info(fmt.Sprintf("Building code graph for %s ...", root))
 	}
 	report, err := provider.BuildReport(graphstore.BuildOptions{
-		Postprocess: postprocessLevelFromFlags(cmd),
+		Postprocess:       postprocessLevelFromFlags(cmd),
+		RecurseSubmodules: recurseSubmodulesFromFlags(cmd),
 	})
 	if err != nil {
 		return err
@@ -181,6 +194,23 @@ func postprocessLevelFromFlags(cmd *cobra.Command) string {
 	return graphstore.PostprocessFull
 }
 
+// recurseSubmodulesFromFlags resolves the CLI's --no-recurse-submodules
+// opt-out into the backends' tri-state option.
+//
+// A command that registers the flag always answers EXPLICITLY — recurse
+// unless the operator opted out — because at the CLI the absence of the flag
+// is itself an answer, and leaving it unset would hand the decision to
+// CRG_RECURSE_SUBMODULES, whose upstream default is to skip member
+// repositories. A command that does not register the flag at all has no
+// answer to give and leaves the tri-state unset.
+func recurseSubmodulesFromFlags(cmd *cobra.Command) *bool {
+	no, err := cmd.Flags().GetBool(noRecurseSubmodulesFlag)
+	if err != nil {
+		return nil
+	}
+	return new(!no)
+}
+
 // recordGraphCounts reads the resulting graph status onto the decision event
 // and returns it for display. Upstream's operation result carries no status
 // block, so the counts come from a follow-up read; it is best-effort, because
@@ -202,6 +232,11 @@ func reportGraphOperation(title, summary string, status *graphstore.CRGStatus) {
 		ui.InfoBox(title, summary)
 	case status.Ready:
 		ui.SuccessBox(summary)
+	case status.State == graphstore.CRGReadinessIncomplete:
+		// The summary reports what the operation did; the readiness message
+		// is the only place the missing roots are named, so it is carried
+		// into the box rather than left for a follow-up `code-status`.
+		ui.WarnBox(incompleteGraphTitle, summary+"\n"+status.Message)
 	case status.State == graphstore.CRGReadinessBusyOrLocked:
 		ui.WarnBox("Code graph is busy or locked", summary)
 	case status.State == graphstore.CRGReadinessUnbuilt:
@@ -288,6 +323,7 @@ func runKGUpdate(cmd *cobra.Command, _ []string) error {
 		ui.InfoBox("No code diff to update", report.Summary)
 		return nil
 	}
+	warnIncompleteWorkspace(status)
 	reportGraphOperation("Code graph update status", report.Summary, status)
 	return nil
 }
@@ -323,7 +359,44 @@ func runKGCodeStatus(deps Deps, cmd *cobra.Command, _ []string) error {
 	if status.Message != "" {
 		ui.Info(fmt.Sprintf("  State:        %s", status.Message))
 	}
+	printRootBreakdown(status.Roots)
 	return nil
+}
+
+// warnIncompleteWorkspace reports, after an incremental update, that the graph
+// is missing a root — and that an incremental update never refreshes member
+// roots even when they are present, so the operator knows a full build is the
+// only way to pick their changes up.
+func warnIncompleteWorkspace(status *graphstore.CRGStatus) {
+	if status == nil {
+		return
+	}
+	if status.State == graphstore.CRGReadinessIncomplete {
+		ui.WarnBox(incompleteGraphTitle, status.Message)
+		return
+	}
+	if len(status.Roots) > 1 {
+		ui.Info("Note: an incremental update covers the workspace root only — run 'da kg build' to refresh member repository roots.")
+	}
+}
+
+// printRootBreakdown renders the per-repository row attribution so an operator
+// can see at a glance which roots the counts above actually cover — the
+// workspace root and every member repository, indexed or not, each named with
+// the kind that found it.
+func printRootBreakdown(roots []graphstore.RootStatus) {
+	if len(roots) == 0 {
+		return
+	}
+	ui.Info("  Roots:")
+	for _, r := range roots {
+		label := fmt.Sprintf("%s (%s)", r.Path, r.Kind)
+		if r.Indexed {
+			ui.Info(fmt.Sprintf("    %-40s %d nodes, %d files", label, r.Nodes, r.Files))
+			continue
+		}
+		ui.Info(fmt.Sprintf("    %-40s NOT INDEXED — %s", label, r.Note))
+	}
 }
 
 // crgStatusState returns the selected backend's readiness state string.
@@ -387,6 +460,15 @@ func checkCRGReadiness(root string, requireGraph bool) error {
 		ui.WarnBox("Code graph is busy or locked", "Wait for concurrent operation to finish and retry.")
 		if requireGraph {
 			return fmt.Errorf("code graph is busy or locked")
+		}
+	case graphstore.CRGReadinessIncomplete:
+		// The graph has rows but is missing a repository root that exists in
+		// the checkout. Results are not empty — they are silently partial,
+		// which is the harder failure to notice, so it is never a bare warning
+		// under --require-graph.
+		ui.WarnBox(incompleteGraphTitle, status.Message)
+		if requireGraph {
+			return fmt.Errorf("code graph is incomplete: %s", status.Message)
 		}
 	}
 	return nil
@@ -926,17 +1008,14 @@ func warmCodeLane(store graphstore.Store) (nodes, edges int, summary string) {
 	return nodesIn, edgesIn, fmt.Sprintf("  code-lane: %d nodes, %d edges imported from CRG", nodesIn, edgesIn)
 }
 
-// validLinkKinds is the set of accepted note→symbol link kinds, shared by
-// `kg link add` and `kg link import`.
-var validLinkKinds = map[string]bool{
-	"mentions": true, "implements": true, "documents": true,
-	"decides": true, "references": true,
-}
+// The note→symbol link-kind vocabulary is declared once as kgLinkKindEnum in
+// enums.go, which also generates the `--kind` help text and completions, so
+// `kg link add` and `kg link import` validate against exactly what help lists.
 
-// validLinkKindList is the human-readable comma-separated form for errors.
-const validLinkKindList = "mentions, implements, documents, decides, references"
+// validLinkKindList is the pipe-joined form used in error messages.
+var validLinkKindList = kgLinkKindEnum.ValueList()
 
-func isValidLinkKind(k string) bool { return validLinkKinds[k] }
+func isValidLinkKind(k string) bool { return k != "" && kgLinkKindEnum.Contains(k) }
 
 // runKGLinkAdd creates a note→symbol link.
 func runKGLinkAdd(deps Deps, cmd *cobra.Command, args []string) error {

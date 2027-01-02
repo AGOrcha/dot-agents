@@ -67,10 +67,13 @@ func kgRepoTemplate() (string, error) {
 			{"init"},
 			{"config", "user.name", "test"},
 			{"config", "user.email", "test@example.com"},
-			// `git commit` otherwise spawns a DETACHED `git maintenance run
-			// --auto`, which keeps creating and unlinking transient paths
-			// under .git after the commit returns — racing both the template
-			// copy's WalkDir and a fixture's own TempDir teardown.
+			// Git runs `maintenance run --auto --detach` after a commit. That
+			// DETACHED process keeps writing and unlinking transient paths
+			// (objects/maintenance.lock, multi-pack-index, bitmap-ref-tips_*)
+			// under .git long after the commit returns, so a fixture that
+			// commits races its own t.TempDir RemoveAll. Copies inherit this
+			// config, so turning maintenance off in the template turns it off
+			// for every repo cloned from it.
 			{"config", "maintenance.auto", "false"},
 			{"config", "gc.auto", "0"},
 		} {
