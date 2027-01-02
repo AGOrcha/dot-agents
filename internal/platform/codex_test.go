@@ -98,7 +98,7 @@ Build the feature and keep tests green.
 	if err := CollectAndExecuteSharedTargetPlan("proj", repo, []Platform{NewCodex()}); err != nil {
 		t.Fatalf("CollectAndExecuteSharedTargetPlan: %v", err)
 	}
-	if err := NewCodex().CreateLinks("proj", repo); err != nil {
+	if err := NewCodex().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks failed: %v", err)
 	}
 
@@ -195,7 +195,7 @@ func TestCodexCreateLinks_FullRulesAndSettings(t *testing.T) {
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewCodex().CreateLinks("proj", repo); err != nil {
+	if err := NewCodex().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 
@@ -623,7 +623,7 @@ func TestCodexCreateLinks_GlobalRuleOnly(t *testing.T) {
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewCodex().CreateLinks("proj", repo); err != nil {
+	if err := NewCodex().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(repo, "AGENTS.md")); err != nil {
@@ -1287,7 +1287,7 @@ func TestCodexCreateLinks_UnreadableAgentsMDSourceLeavesExistingLink(t *testing.
 		t.Fatal(err)
 	}
 
-	if err := NewCodex().CreateLinks("proj", repo); err != nil {
+	if err := NewCodex().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("initial CreateLinks: %v", err)
 	}
 	dst := filepath.Join(repo, codexAgentsMarkdown)
@@ -1296,7 +1296,7 @@ func TestCodexCreateLinks_UnreadableAgentsMDSourceLeavesExistingLink(t *testing.
 	}
 
 	testutil.MakeDirUnreadable(t, globalRules)
-	if err := NewCodex().CreateLinks("proj", repo); err == nil {
+	if err := NewCodex().CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("expected CreateLinks to abort once the AGENTS.md source is unreadable")
 	}
 	if !links.IsManagedLink(dst, src) {
@@ -1352,7 +1352,7 @@ func TestCodexCreateLinks_UnreadableAgentsSourceLeavesExistingAgentToml(t *testi
 		t.Fatal(err)
 	}
 
-	if err := NewCodex().CreateLinks("proj", repo); err != nil {
+	if err := NewCodex().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("initial CreateLinks: %v", err)
 	}
 	dst := filepath.Join(os.Getenv("HOME"), codexDir, "agents", "reviewer.toml")
@@ -1361,7 +1361,7 @@ func TestCodexCreateLinks_UnreadableAgentsSourceLeavesExistingAgentToml(t *testi
 	}
 
 	testutil.MakeDirUnreadable(t, agentsBucket)
-	if err := NewCodex().CreateLinks("proj", repo); err == nil {
+	if err := NewCodex().CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("expected CreateLinks to abort once the agents source bucket is unreadable")
 	}
 	if _, err := os.Stat(dst); err != nil {

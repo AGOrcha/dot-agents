@@ -182,11 +182,11 @@ func (c *copilot) Version() string {
 func (c *copilot) HasDeprecatedFormat(repoPath string) bool { return false }
 func (c *copilot) DeprecatedDetails(repoPath string) string { return "" }
 
-func (c *copilot) CreateLinks(project, repoPath string) error {
+func (c *copilot) CreateLinks(project, repoPath string, sel config.ProjectionSelection) error {
 	agentsHome := config.AgentsHome()
 
 	// .github/copilot-instructions.md
-	if err := c.createInstructionsLink(project, repoPath, agentsHome); err != nil {
+	if err := c.createInstructionsLink(project, repoPath, agentsHome, sel.Rules); err != nil {
 		return err
 	}
 
@@ -201,44 +201,46 @@ func (c *copilot) CreateLinks(project, repoPath string) error {
 	}
 
 	// .vscode/mcp.json
-	if err := c.createMCPLinks(project, repoPath, agentsHome); err != nil {
+	if err := c.createMCPLinks(project, repoPath, agentsHome, sel.MCP); err != nil {
 		return err
 	}
 
 	// .claude/settings.local.json (hooks compat)
-	if err := c.createClaudeCompatLinks(project, repoPath, agentsHome); err != nil {
+	if err := c.createClaudeCompatLinks(project, repoPath, agentsHome, sel.Hooks); err != nil {
 		return err
 	}
 
 	// .github/hooks/{name}.json
-	if err := c.createProjectHookFiles(project, repoPath, agentsHome); err != nil {
+	if err := c.createProjectHookFiles(project, repoPath, agentsHome, sel.Hooks); err != nil {
 		return err
 	}
 
 	// ~/.copilot/hooks/{name}.json
-	if err := c.createUserHomeHookFiles(project, agentsHome); err != nil {
-		return err
-	}
-
-	return nil
+	return c.createUserHomeHookFiles(project, agentsHome)
 }
 
 // resolveInstructionsSrc returns the highest-priority canonical instructions
 // source under <agentsHome>/rules/, or ("", nil) when none of the candidates
-// exist. A confirmed-absent candidate (fsops.StatAllowMissing found=false,
-// err=nil) is skipped and the search continues to the next candidate; a real
-// Stat error (permission denied, I/O failure, ...) aborts the search
-// immediately and propagates — it must never be treated as "this candidate
-// doesn't exist" and silently skipped, which would mask a real error as
-// "nothing to link" upstream in createInstructionsLink.
-func (c *copilot) resolveInstructionsSrc(project, agentsHome string) (string, error) {
+// exist or none survive the D12 rules selection. A confirmed-absent candidate
+// (fsops.StatAllowMissing found=false, err=nil) is skipped and the search
+// continues to the next candidate; a real Stat error (permission denied, I/O
+// failure, ...) aborts the search immediately and propagates — it must never
+// be treated as "this candidate doesn't exist" and silently skipped, which
+// would mask a real error as "nothing to link" upstream in
+// createInstructionsLink.
+//
+// D12: a candidate is considered only when its rule STEM
+// (`copilot-instructions`, `rules`) is selected. A de-selected stem is skipped
+// exactly like an absent file, so the next candidate in priority order can
+// still win.
+func (c *copilot) resolveInstructionsSrc(project, agentsHome string, sel *config.SelectionSet) (string, error) {
 	// Priority order per bash implementation
 	candidates := []string{
 		filepath.Join(agentsHome, "rules", project, copilotInstructionsMD),
 		filepath.Join(agentsHome, "rules", "global", copilotInstructionsMD),
 	}
 	for _, f := range candidates {
-		_, found, err := fsops.StatAllowMissing(f)
+		found, err := c.instructionsCandidate(f, sel)
 		if err != nil {
 			return "", err
 		}
@@ -250,7 +252,7 @@ func (c *copilot) resolveInstructionsSrc(project, agentsHome string) (string, er
 	for _, scope := range []string{project, "global"} {
 		for _, ext := range []string{"md", "mdc", "txt"} {
 			f := filepath.Join(agentsHome, "rules", scope, "rules."+ext)
-			_, found, err := fsops.StatAllowMissing(f)
+			found, err := c.instructionsCandidate(f, sel)
 			if err != nil {
 				return "", err
 			}
@@ -262,8 +264,22 @@ func (c *copilot) resolveInstructionsSrc(project, agentsHome string) (string, er
 	return "", nil
 }
 
-func (c *copilot) createInstructionsLink(project, repoPath, agentsHome string) error {
-	src, err := c.resolveInstructionsSrc(project, agentsHome)
+// instructionsCandidate reports whether path is a usable instructions source:
+// selected by the D12 rules filter AND present on disk. A real Stat error
+// propagates; confirmed absence is (false, nil).
+func (c *copilot) instructionsCandidate(path string, sel *config.SelectionSet) (bool, error) {
+	if !sel.Selected(ruleNameFromFile(path)) {
+		return false, nil
+	}
+	_, found, err := fsops.StatAllowMissing(path)
+	if err != nil {
+		return false, err
+	}
+	return found, nil
+}
+
+func (c *copilot) createInstructionsLink(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
+	src, err := c.resolveInstructionsSrc(project, agentsHome, sel)
 	if err != nil {
 		return err
 	}
@@ -286,30 +302,30 @@ func (c *copilot) createAgentsLinks(project, repoPath, agentsHome string) error 
 	return nil
 }
 
-func (c *copilot) createMCPLinks(project, repoPath, agentsHome string) error {
-	if src := resolveScopedFile(agentsHome, "mcp", project, "copilot.json", copilotMCPJSON); src != "" {
-		if err := c.io.MkdirAll(filepath.Join(repoPath, copilotVSCodeDir), 0755); err != nil {
-			return err
-		}
-		// Managed-replace at a fixed owned path (.vscode/mcp.json).
-		return links.SymlinkReplacing(src, filepath.Join(repoPath, copilotVSCodeDir, copilotMCPJSON), backupSidecar)
-	}
-	return nil
+// createMCPLinks renders .vscode/mcp.json from the merged, filtered MCP
+// resolution (D15/R9) instead of symlinking whichever scope file was found
+// first. The VS Code envelope ("servers" plus any "inputs") is preserved from
+// the highest-precedence contributing file; only the server map is replaced.
+func (c *copilot) createMCPLinks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
+	return writeMCPArtifact(c.io, agentsHome, project,
+		filepath.Join(repoPath, copilotVSCodeDir, copilotMCPJSON), copilotMCPCandidates, sel)
 }
 
-func (c *copilot) createClaudeCompatLinks(project, repoPath, agentsHome string) error {
+func (c *copilot) createClaudeCompatLinks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
 	target := filepath.Join(repoPath, copilotClaudeDir, copilotSettingsLocalJSON)
-	projectBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), project)
+	projectBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), sel, project)
 	if err != nil {
 		return err
 	}
-	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global")
+	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), sel, "global")
 	if err != nil {
 		return err
 	}
 	if err := c.io.MkdirAll(filepath.Join(repoPath, copilotClaudeDir), 0755); err != nil {
 		return err
 	}
+	// D16: the settings-backed spec carries no canonical bundle name, so it is
+	// grandfathered ALWAYS-ON and deliberately resolved without sel.
 	spec, err := resolveHookSpec(agentsHome, []string{"hooks", "settings"}, project, "claude-code.json")
 	if err != nil {
 		return err
@@ -326,14 +342,20 @@ func (c *copilot) createClaudeCompatLinks(project, repoPath, agentsHome string) 
 	)
 }
 
-func (c *copilot) createProjectHookFiles(project, repoPath, agentsHome string) error {
+// createProjectHookFiles emits the repo-local .github/hooks/ fanout. The
+// canonical-vs-legacy branch is decided on the UNFILTERED bundle set: a
+// project that owns canonical bundles stays on the canonical path even when
+// the D12 selection drops every one of them, so de-selection can never fall
+// through into emitLegacyProjectHookFiles and re-emit those same bundles via
+// the unfiltered ListHookSpecs fanout.
+func (c *copilot) createProjectHookFiles(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
 	hooksDir := filepath.Join(repoPath, copilotGitHubDir, "hooks")
-	canonicalSpecs, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global", project)
+	canonicalSpecs, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), nil, "global", project)
 	if err != nil {
 		return err
 	}
 	if len(canonicalSpecs) > 0 {
-		return c.emitCanonicalProjectHookFiles(canonicalSpecs, hooksDir)
+		return c.emitCanonicalProjectHookFiles(selectHookSpecs(canonicalSpecs, sel), hooksDir)
 	}
 
 	return c.emitLegacyProjectHookFiles(agentsHome, project, hooksDir)
@@ -413,7 +435,7 @@ func copilotUserHooksDir(home string) string {
 // writeUserHomeHooks, which wire a single user-home hooks file). Only global
 // hooks are user-scope: project-scoped hooks stay in the repo's .github/hooks/.
 func (c *copilot) createUserHomeHookFiles(project, agentsHome string) error {
-	canonicalSpecs, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global")
+	canonicalSpecs, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), userHomeHookSelection, "global")
 	if err != nil {
 		return err
 	}
@@ -439,12 +461,11 @@ func (c *copilot) RemoveLinks(project, repoPath string) error {
 
 func (c *copilot) removeTopLevelLinks(project, repoPath, agentsHome string) error {
 	instr := filepath.Join(repoPath, copilotGitHubDir, copilotInstructionsMD)
-	mcp := filepath.Join(repoPath, copilotVSCodeDir, copilotMCPJSON)
 	return errors.Join(
 		links.RemoveIfSymlinkUnder(instr, agentsHome),
 		removeHardlinkedManaged(instr, copilotInstructionsSources(agentsHome, project)),
-		links.RemoveIfSymlinkUnder(mcp, agentsHome),
-		removeHardlinkedManaged(mcp, copilotMCPSources(agentsHome, project)),
+		removeMCPArtifact(c.io, agentsHome, project,
+			filepath.Join(repoPath, copilotVSCodeDir, copilotMCPJSON), copilotMCPCandidates),
 	)
 }
 
@@ -464,23 +485,12 @@ func copilotInstructionsSources(agentsHome, project string) []string {
 	return srcs
 }
 
-// copilotMCPSources mirrors createMCPLinks' resolveScopedFile call.
-func copilotMCPSources(agentsHome, project string) []string {
-	var srcs []string
-	for _, scope := range scopedNames(project) {
-		for _, name := range []string{"copilot.json", copilotMCPJSON} {
-			srcs = append(srcs, filepath.Join(agentsHome, "mcp", scope, name))
-		}
-	}
-	return srcs
-}
-
 func (c *copilot) removeClaudeCompatSettings(project, repoPath, agentsHome string) error {
-	projectBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), project)
+	projectBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), removalHookSelection, project)
 	if err == nil && len(projectBundles) > 0 {
 		_ = removeManagedRenderedHookFile(c.io, projectBundles, filepath.Join(repoPath, copilotClaudeDir, copilotSettingsLocalJSON), renderClaudeHookSettings)
 	} else {
-		globalBundles, globalErr := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global")
+		globalBundles, globalErr := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), removalHookSelection, "global")
 		if globalErr == nil && len(globalBundles) > 0 {
 			_ = removeManagedRenderedHookFile(c.io, globalBundles, filepath.Join(repoPath, copilotClaudeDir, copilotSettingsLocalJSON), renderClaudeHookSettings)
 		}
@@ -525,7 +535,7 @@ func (c *copilot) removeAgentLinks(project, repoPath, agentsHome string) error {
 
 func (c *copilot) removeHookLinks(project, repoPath, agentsHome string) error {
 	hooksDir := filepath.Join(repoPath, copilotGitHubDir, "hooks")
-	canonicalSpecs, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global", project)
+	canonicalSpecs, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), removalHookSelection, "global", project)
 	if err == nil && len(canonicalSpecs) > 0 {
 		_ = removeManagedRenderedHookFanout(c.io, canonicalSpecs, hooksDir, renderCopilotHookFile)
 	}
@@ -549,20 +559,23 @@ func (c *copilot) removeHookLinks(project, repoPath, agentsHome string) error {
 
 // BrokenLinks implements BrokenLinkReporter for the copilot platform.
 //
-// Copilot owns two project-scope single-file managed links:
+// Copilot scans two project-scope single-file surfaces:
 //
 //  1. .github/copilot-instructions.md — managed symlink to the highest-
 //     priority canonical source under <agentsHome>/rules/ (see
 //     createInstructionsLink / resolveInstructionsSrc).
-//  2. .vscode/mcp.json — managed symlink to the canonical mcp source
-//     resolved by createMCPLinks.
+//  2. .vscode/mcp.json — a RENDERED managed file under D15, not a link, so
+//     the healthy shape is never reported. It is still scanned because a
+//     repo last refreshed by a pre-D15 binary carries a whole-file managed
+//     link there; a dangling one stays visible until refresh or removal
+//     converges the path.
 //
 // The diagnostic contract preserved from doctor's previous inline
 // projectSingleFiles table is "report broken only when the entry is a
-// resolvable managed link AND its target is missing" — a hard-linked or
-// absent file is silently passed over. classifyManagedLink encodes that
-// semantic exactly, matching the claude.brokenMCPLink shape used for the
-// equivalent claude .mcp.json single-file entry.
+// resolvable managed link AND its target is missing" — a hard-linked,
+// rendered, or absent file is silently passed over. classifyManagedLink
+// encodes that semantic exactly, matching the claude.brokenMCPLink shape used
+// for the equivalent claude .mcp.json entry.
 //
 // PlatformID is set on every returned BrokenLink so JSON consumers can
 // self-describe per-entry.

@@ -21,11 +21,13 @@ type stubPlatform struct {
 	err     error
 }
 
-func (s stubPlatform) ID() string                      { return s.id }
-func (s stubPlatform) DisplayName() string             { return s.id }
-func (s stubPlatform) IsInstalled() bool               { return true }
-func (s stubPlatform) Version() string                 { return "" }
-func (s stubPlatform) CreateLinks(_, _ string) error   { return nil }
+func (s stubPlatform) ID() string          { return s.id }
+func (s stubPlatform) DisplayName() string { return s.id }
+func (s stubPlatform) IsInstalled() bool   { return true }
+func (s stubPlatform) Version() string     { return "" }
+func (s stubPlatform) CreateLinks(_, _ string, _ config.ProjectionSelection) error {
+	return nil
+}
 func (s stubPlatform) RemoveLinks(_, _ string) error   { return nil }
 func (s stubPlatform) HasDeprecatedFormat(string) bool { return false }
 func (s stubPlatform) DeprecatedDetails(string) string { return "" }

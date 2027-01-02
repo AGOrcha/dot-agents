@@ -190,7 +190,7 @@ func TestCursorCreateLinks_FullFixture(t *testing.T) {
 
 	repo := filepath.Join(tmp, "repo")
 	mustMkdirAllT(t, repo)
-	if err := NewCursor().CreateLinks("proj", repo); err != nil {
+	if err := NewCursor().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	for _, expect := range []string{
@@ -227,7 +227,7 @@ func TestCollectRuleEntry_NonRuleFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		c.collectRuleEntry(entry, tmp, "prefix--", desired)
+		c.collectRuleEntry(entry, tmp, "prefix--", inactiveSelection, desired)
 	}
 	if len(desired) != 0 {
 		t.Errorf("expected 0 entries, got %d (%+v)", len(desired), desired)
@@ -321,7 +321,7 @@ func TestCursorCreateLinks_SecondRunIdempotent(t *testing.T) {
 	}
 	cur := NewCursor()
 	for i := 0; i < 2; i++ {
-		if err := cur.CreateLinks("proj", repo); err != nil {
+		if err := cur.CreateLinks("proj", repo, allSelected); err != nil {
 			t.Fatalf("CreateLinks pass %d: %v", i, err)
 		}
 	}

@@ -1,5 +1,7 @@
 package platform
 
+import "github.com/AGOrcha/dot-agents/internal/config"
+
 // SessionReader is implemented by platforms that expose structured runtime
 // session data. It is the read-side complement to the write-side Platform
 // interface and is kept separate to avoid burdening platforms that do not
@@ -55,8 +57,11 @@ type Platform interface {
 	IsInstalled() bool
 	// Version returns the detected version string, or empty string.
 	Version() string
-	// CreateLinks creates all managed links for a project in repoPath.
-	CreateLinks(project, repoPath string) error
+	// CreateLinks creates all managed links for a project in repoPath,
+	// restricted to the resolved projection selection (D12). A zero sel (all
+	// SelectionSets nil) means no scope declared a list, so nothing is
+	// filtered and projection is byte-identical to the pre-selection output.
+	CreateLinks(project, repoPath string, sel config.ProjectionSelection) error
 	// RemoveLinks removes all managed links for a project from repoPath.
 	RemoveLinks(project, repoPath string) error
 	// HasDeprecatedFormat checks if the project has deprecated config files.

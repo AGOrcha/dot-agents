@@ -38,7 +38,7 @@ func TestOpencodeCreateLinks_FullFixture(t *testing.T) {
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewOpenCode().CreateLinks("proj", repo); err != nil {
+	if err := NewOpenCode().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(repo, "opencode.json")); err != nil {

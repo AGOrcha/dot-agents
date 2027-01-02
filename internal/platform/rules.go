@@ -25,6 +25,17 @@ func isCanonicalRuleFileName(name string) bool {
 	}
 }
 
+// ruleNameFromFile returns the D12 selection vocabulary for a rule file: its
+// STEM, i.e. the basename minus its canonical .mdc/.md/.txt extension. Every
+// caller filters to canonical rule files first, so the extension stripped here
+// is always one of those three. Scope prefixes used in PROJECTED filenames
+// (`global--`, `<project>--`) are a projection-layout concern and are never
+// part of this vocabulary.
+func ruleNameFromFile(name string) string {
+	base := filepath.Base(name)
+	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
 // ListCanonicalRuleFiles returns non-directory rule files under ~/.agents/rules/<scope>/,
 // sorted by basename. Subdirectories are ignored. If the scope directory is missing,
 // the error satisfies os.IsNotExist.

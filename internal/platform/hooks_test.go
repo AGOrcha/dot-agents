@@ -1548,7 +1548,7 @@ func TestLoadHookBundleSpec_MissingManifest(t *testing.T) {
 // branch.
 func TestCollectCanonicalHookSpecsForPlatform_MissingScope(t *testing.T) {
 	tmp := t.TempDir()
-	got, err := collectCanonicalHookSpecsForPlatform(tmp, "proj", "claude", "global", "proj")
+	got, err := collectCanonicalHookSpecsForPlatform(tmp, "proj", "claude", inactiveSelection, "global", "proj")
 	if err != nil {
 		t.Errorf("missing scope: %v", err)
 	}

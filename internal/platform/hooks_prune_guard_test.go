@@ -184,7 +184,7 @@ func TestPlatformCreateLinks_UnreadableSourceAbortsInsteadOfPruning(t *testing.T
 
 			testutil.MakeDirUnreadable(t, unreadableDir)
 
-			err := tc.newPlatform().CreateLinks(project, repo)
+			err := tc.newPlatform().CreateLinks(project, repo, allSelected)
 			if err == nil {
 				t.Fatalf("%s: CreateLinks with unreadable %s: expected error, got nil", tc.name, unreadableDir)
 			}
@@ -220,7 +220,7 @@ func TestClaudeCreateRulesLinks_LegitimateAbsenceStillPrunes(t *testing.T) {
 	stale := filepath.Join(repo, claudeDir, "rules", "proj--stale.md")
 	writeTextFile(t, stale, "# stale managed rule\n")
 
-	if err := NewClaude().CreateLinks("proj", repo); err != nil {
+	if err := NewClaude().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks with legitimately absent rules source: unexpected error: %v", err)
 	}
 	if _, err := os.Lstat(stale); !os.IsNotExist(err) {

@@ -105,7 +105,10 @@ func (o *opencode) Version() string {
 func (o *opencode) HasDeprecatedFormat(repoPath string) bool { return false }
 func (o *opencode) DeprecatedDetails(repoPath string) string { return "" }
 
-func (o *opencode) CreateLinks(project, repoPath string) error {
+// CreateLinks takes the resolved projection selection for interface
+// conformance; opencode projects no hooks, rules, or MCP artifacts, so there
+// is nothing for the D12 filter to narrow.
+func (o *opencode) CreateLinks(project, repoPath string, _ config.ProjectionSelection) error {
 	agentsHome := config.AgentsHome()
 
 	if err := o.ensureUserAgents(agentsHome); err != nil {

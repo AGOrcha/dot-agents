@@ -107,7 +107,7 @@ func TestCxCovWriteRepoHooks_MkdirAllErrorSurfaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &codex{io: withMkdirAllError(t, codexDir)}
-	if err := c.writeRepoHooks("proj", repo, agentsHome); err == nil {
+	if err := c.writeRepoHooks("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("expected writeRepoHooks to surface the MkdirAll fault")
 	}
 }

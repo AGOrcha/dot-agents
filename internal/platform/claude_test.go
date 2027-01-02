@@ -145,16 +145,17 @@ func TestClaudeCreateLinks_FullFixture(t *testing.T) {
 
 	repo := filepath.Join(tmp, "repo")
 	mustMkdirAllT(t, repo)
-	if err := NewClaude().CreateLinks("proj", repo); err != nil {
+	if err := NewClaude().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	// Project rule should be linked.
 	if _, err := os.Lstat(filepath.Join(repo, ".claude", "rules", "proj--rule.md")); err != nil {
 		t.Errorf("project rule symlink missing: %v", err)
 	}
-	// .mcp.json symlink.
-	if _, err := os.Lstat(filepath.Join(repo, ".mcp.json")); err != nil {
-		t.Errorf(".mcp.json missing: %v", err)
+	// .mcp.json is a RENDERED managed file (D15), byte-preserved from the
+	// single contributing scope under the inactive selection filter (R10).
+	if got := mustReadFileT(t, filepath.Join(repo, ".mcp.json")); got != "{}" {
+		t.Errorf(".mcp.json = %q, want %q", got, "{}")
 	}
 	// Legacy hook settings.local.json symlink to legacy file.
 	if _, err := os.Lstat(filepath.Join(repo, ".claude", "settings.local.json")); err != nil {
@@ -218,8 +219,8 @@ func TestClaudeScanJSONLForBranch_AssistantCount(t *testing.T) {
 // (relocated from coverage_gap3_test.go).
 // ---------------------------------------------------------------------------
 
-// TestClaudeLinkProjectMCPMissing drives the missing-source branch (just to
-// hit the early-return).
+// TestClaudeLinkProjectMCP_MissingSource pins the no-contributing-scope
+// branch: nothing is rendered and nothing is left behind.
 func TestClaudeLinkProjectMCP_MissingSource(t *testing.T) {
 	tmp := t.TempDir()
 	agentsHome := filepath.Join(tmp, ".agents")
@@ -230,10 +231,11 @@ func TestClaudeLinkProjectMCP_MissingSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := NewClaude().(*claude)
-	c.linkProjectMCP("proj", repo, agentsHome)
-	// no symlink created
+	if err := c.linkProjectMCP("proj", repo, agentsHome, nil); err != nil {
+		t.Fatalf("linkProjectMCP: %v", err)
+	}
 	if _, err := os.Lstat(filepath.Join(repo, ".mcp.json")); !os.IsNotExist(err) {
-		t.Errorf("expected no .mcp.json link: %v", err)
+		t.Errorf("expected no .mcp.json artifact: %v", err)
 	}
 }
 
@@ -358,7 +360,7 @@ func TestClaudeCreateLinks_UnreadableGlobalRulesLeavesExistingLink(t *testing.T)
 		t.Fatal(err)
 	}
 
-	if err := NewClaude().CreateLinks("proj", repo); err != nil {
+	if err := NewClaude().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("initial CreateLinks: %v", err)
 	}
 	dst := filepath.Join(home, claudeDir, "CLAUDE.md")
@@ -367,7 +369,7 @@ func TestClaudeCreateLinks_UnreadableGlobalRulesLeavesExistingLink(t *testing.T)
 	}
 
 	testutil.MakeDirUnreadable(t, globalRules)
-	if err := NewClaude().CreateLinks("proj", repo); err == nil {
+	if err := NewClaude().CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("expected CreateLinks to abort once the global rules source is unreadable")
 	}
 	if !links.IsManagedLink(dst, src) {
@@ -429,7 +431,7 @@ func TestClaudeCreateLinks_UnreadableGlobalAgentsLeavesExistingLink(t *testing.T
 		t.Fatal(err)
 	}
 
-	if err := NewClaude().CreateLinks("proj", repo); err != nil {
+	if err := NewClaude().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("initial CreateLinks: %v", err)
 	}
 	dst := filepath.Join(home, claudeDir, "agents", "reviewer")
@@ -438,7 +440,7 @@ func TestClaudeCreateLinks_UnreadableGlobalAgentsLeavesExistingLink(t *testing.T
 	}
 
 	testutil.MakeDirUnreadable(t, globalAgents)
-	if err := NewClaude().CreateLinks("proj", repo); err == nil {
+	if err := NewClaude().CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("expected CreateLinks to abort once the global agents source is unreadable")
 	}
 	if !links.IsManagedLink(dst, agentDir) {
@@ -648,7 +650,7 @@ func TestClaudeCreateLinks_RulesMkdirBlocked(t *testing.T) {
 	if err := os.WriteFile(claudeDir, []byte("blocker"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewClaude().CreateLinks("proj", repo); err == nil {
+	if err := NewClaude().CreateLinks("proj", repo, allSelected); err == nil {
 		t.Error("expected mkdir error")
 	}
 }
@@ -812,7 +814,7 @@ func TestClaudeRulePruneRemovesLeftover(t *testing.T) {
 	}
 
 	c := NewClaude().(*claude)
-	if err := c.createRulesLinks("proj", repo, agentsHome); err != nil {
+	if err := c.createRulesLinks("proj", repo, agentsHome, inactiveSelection); err != nil {
 		t.Fatalf("createRulesLinks: %v", err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
@@ -841,7 +843,7 @@ func TestClaudePruneRuleLinksWithoutSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := NewClaude().(*claude)
-	if err := c.createRulesLinks("proj", repo, agentsHome); err != nil {
+	if err := c.createRulesLinks("proj", repo, agentsHome, inactiveSelection); err != nil {
 		t.Fatalf("createRulesLinks: %v", err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {

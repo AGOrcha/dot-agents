@@ -153,7 +153,10 @@ func TestCursorCreateLinksHardlinksAndMCPSelection(t *testing.T) {
 	assertHardlinked(t, filepath.Join(repo, dirCursor, "rules", "global--rules.mdc"), globalRule)
 	assertHardlinked(t, filepath.Join(repo, dirCursor, "rules", "proj--lint.mdc"), projectRule)
 	assertHardlinked(t, filepath.Join(repo, dirCursor, fileSettingsJSON), cursorSettings)
-	assertHardlinked(t, filepath.Join(repo, dirCursor, fileMCPJSON), cursorMCP)
+	// .cursor/mcp.json is RENDERED, and with only the project scope
+	// contributing and no selection declared it is byte-preserved (R10) from
+	// the higher-priority cursor.json candidate, not the generic fallback.
+	assertFileContains(t, filepath.Join(repo, dirCursor, fileMCPJSON), "{\"cursor\":true}\n")
 	assertHardlinked(t, filepath.Join(repo, ".cursorignore"), cursorIgnore)
 	assertHardlinked(t, filepath.Join(repo, dirCursor, fileHooksJSON), cursorHooks)
 }
@@ -176,7 +179,12 @@ func TestCursorRemoveLinksRemovesManagedRuleHardlinks(t *testing.T) {
 	assertNoFile(t, filepath.Join(repo, dirCursor, "rules", "proj--lint.mdc"))
 }
 
-func TestCursorCreateLinksMCPFallsBackToProjectGenericBeforeGlobalPlatformFile(t *testing.T) {
+// TestCursorCreateLinksMCPMergesBothScopeCandidates pins the per-scope
+// candidate pick under D15: the project scope contributes through its generic
+// mcp.json (it has no cursor.json), global contributes through its
+// cursor.json, and both server sets land in one rendered artifact. Before
+// D15 the project file shadowed global entirely.
+func TestCursorCreateLinksMCPMergesBothScopeCandidates(t *testing.T) {
 	paths := newPlatformTestPaths(t)
 	agentsHome := paths.agentsHome
 	repo := paths.repo
@@ -184,13 +192,16 @@ func TestCursorCreateLinksMCPFallsBackToProjectGenericBeforeGlobalPlatformFile(t
 	projectGenericMCP := filepath.Join(agentsHome, "mcp", "proj", fileMCPJSON)
 	globalCursorMCP := filepath.Join(agentsHome, "mcp", "global", fileCursorJSON)
 
-	writeTextFile(t, projectGenericMCP, "{\"source\":\"project-generic\"}\n")
-	writeTextFile(t, globalCursorMCP, "{\"source\":\"global-cursor\"}\n")
+	writeTextFile(t, projectGenericMCP, "{\"mcpServers\":{\"p\":{\"command\":\"project-generic\"}}}\n")
+	writeTextFile(t, globalCursorMCP, "{\"mcpServers\":{\"g\":{\"command\":\"global-cursor\"}}}\n")
 	mkdirAll(t, repo)
 
 	mustCreateLinks(t, "Cursor", NewCursor(), fixtureProject, repo)
 
-	assertHardlinked(t, filepath.Join(repo, dirCursor, fileMCPJSON), projectGenericMCP)
+	servers := readJSONFile(t, filepath.Join(repo, dirCursor, fileMCPJSON))["mcpServers"].(map[string]any)
+	if len(servers) != 2 || servers["p"] == nil || servers["g"] == nil {
+		t.Fatalf("expected both scope candidates merged, got %v", servers)
+	}
 }
 
 func TestCursorCreateLinksPrunesStaleManagedRuleFiles(t *testing.T) {
@@ -234,7 +245,10 @@ func TestCopilotCreateLinksMCPSelectionAndHookFanout(t *testing.T) {
 
 	mustCreateLinks(t, "Copilot", NewCopilot(), fixtureProject, repo)
 
-	assertSymlinkTarget(t, filepath.Join(repo, ".vscode", fileMCPJSON), copilotMCP)
+	// .vscode/mcp.json is RENDERED, and with only the project scope
+	// contributing and no selection declared it is byte-preserved (R10) from
+	// the higher-priority copilot.json candidate, not the generic fallback.
+	assertFileContains(t, filepath.Join(repo, ".vscode", fileMCPJSON), "{\"copilot\":true}\n")
 	assertSymlinkTarget(t, filepath.Join(repo, dirClaude, fileSettingsLocalJSON), filepath.Join(hooksDir, fileClaudeCodeJSON))
 	assertSymlinkTarget(t, filepath.Join(repo, dirGithub, "hooks", filePreToolJSON), filepath.Join(hooksDir, filePreToolJSON))
 	assertSymlinkTarget(t, filepath.Join(repo, dirGithub, "hooks", filePostSaveJSON), filepath.Join(hooksDir, filePostSaveJSON))
@@ -389,16 +403,16 @@ func TestHookTranslationAcrossPlatformsUsesProjectHookSources(t *testing.T) {
 	if err := CollectAndExecuteSharedTargetPlan("proj", repo, platforms); err != nil {
 		t.Fatalf("CollectAndExecuteSharedTargetPlan: %v", err)
 	}
-	if err := NewCursor().CreateLinks("proj", repo); err != nil {
+	if err := NewCursor().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("Cursor CreateLinks failed: %v", err)
 	}
-	if err := NewCodex().CreateLinks("proj", repo); err != nil {
+	if err := NewCodex().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("Codex CreateLinks failed: %v", err)
 	}
-	if err := NewClaude().CreateLinks("proj", repo); err != nil {
+	if err := NewClaude().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("Claude CreateLinks failed: %v", err)
 	}
-	if err := NewCopilot().CreateLinks("proj", repo); err != nil {
+	if err := NewCopilot().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("Copilot CreateLinks failed: %v", err)
 	}
 
@@ -430,10 +444,10 @@ func TestClaudeCompatTranslationFallsBackToSettingsBucket(t *testing.T) {
 	if err := CollectAndExecuteSharedTargetPlan("proj", repo, []Platform{NewClaude(), NewCopilot()}); err != nil {
 		t.Fatalf("CollectAndExecuteSharedTargetPlan: %v", err)
 	}
-	if err := NewClaude().CreateLinks("proj", repo); err != nil {
+	if err := NewClaude().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("Claude CreateLinks failed: %v", err)
 	}
-	if err := NewCopilot().CreateLinks("proj", repo); err != nil {
+	if err := NewCopilot().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("Copilot CreateLinks failed: %v", err)
 	}
 
@@ -720,7 +734,7 @@ func mustCreateLinks(t *testing.T, label string, p Platform, project, repo strin
 	if err := CollectAndExecuteSharedTargetPlan(project, repo, []Platform{p}); err != nil {
 		t.Fatalf("%s CollectAndExecuteSharedTargetPlan: %v", label, err)
 	}
-	if err := p.CreateLinks(project, repo); err != nil {
+	if err := p.CreateLinks(project, repo, allSelected); err != nil {
 		t.Fatalf("%s CreateLinks failed: %v", label, err)
 	}
 }

@@ -254,20 +254,20 @@ func (c *claude) DeprecatedDetails(repoPath string) string {
 	return ""
 }
 
-func (c *claude) CreateLinks(project, repoPath string) error {
+func (c *claude) CreateLinks(project, repoPath string, sel config.ProjectionSelection) error {
 	agentsHome := config.AgentsHome()
 
 	if err := c.prepareLinks(repoPath, agentsHome); err != nil {
 		return err
 	}
 
-	if err := c.createRulesLinks(project, repoPath, agentsHome); err != nil {
+	if err := c.createRulesLinks(project, repoPath, agentsHome, sel.Rules); err != nil {
 		return err
 	}
-	if err := c.linkProjectSettings(project, repoPath, agentsHome); err != nil {
+	if err := c.linkProjectSettings(project, repoPath, agentsHome, sel.Hooks); err != nil {
 		return err
 	}
-	if err := c.linkProjectMCP(project, repoPath, agentsHome); err != nil {
+	if err := c.linkProjectMCP(project, repoPath, agentsHome, sel.MCP); err != nil {
 		return err
 	}
 
@@ -291,16 +291,18 @@ func (c *claude) prepareLinks(repoPath, agentsHome string) error {
 	return c.io.MkdirAll(filepath.Join(repoPath, claudeDir, "rules"), 0755)
 }
 
-func (c *claude) linkProjectSettings(project, repoPath, agentsHome string) error {
+func (c *claude) linkProjectSettings(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
 	target := filepath.Join(repoPath, claudeDir, claudeSettingsLocalJSON)
-	projectBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), project)
+	projectBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), sel, project)
 	if err != nil {
 		return err
 	}
-	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global")
+	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), sel, "global")
 	if err != nil {
 		return err
 	}
+	// D16: the settings-backed spec carries no canonical bundle name, so it is
+	// grandfathered ALWAYS-ON and deliberately resolved without sel.
 	spec, err := findClaudeSettingsHookSpec(agentsHome, project)
 	if err != nil {
 		return err
@@ -317,19 +319,20 @@ func (c *claude) linkProjectSettings(project, repoPath, agentsHome string) error
 	)
 }
 
-func (c *claude) linkProjectMCP(project, repoPath, agentsHome string) error {
-	if src := resolveScopedFile(agentsHome, "mcp", project, "claude.json", "mcp.json"); src != "" {
-		// Managed-replace at a fixed owned repo path (.mcp.json).
-		return links.SymlinkReplacing(src, filepath.Join(repoPath, claudeMCPFile), backupSidecar)
-	}
-	return nil
+// linkProjectMCP renders the repo-root .mcp.json from the merged, filtered
+// MCP resolution (D15/R9). It is no longer a whole-file link: every scope
+// contributes server definitions, higher precedence wins per name, and the
+// selection filter applies before the artifact is written.
+func (c *claude) linkProjectMCP(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
+	return writeMCPArtifact(c.io, agentsHome, project,
+		filepath.Join(repoPath, claudeMCPFile), claudeMCPCandidates, sel)
 }
 
 func findClaudeSettingsHookSpec(agentsHome, scope string) (*HookSpec, error) {
 	return resolveHookSpecInScope(agentsHome, []string{"hooks", "settings"}, scope, claudeCodeJSON)
 }
 
-func (c *claude) createRulesLinks(project, repoPath, agentsHome string) error {
+func (c *claude) createRulesLinks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
 	rulesDir := filepath.Join(repoPath, claudeDir, "rules")
 	projectRulesDir := filepath.Join(agentsHome, "rules", project)
 
@@ -351,6 +354,11 @@ func (c *claude) createRulesLinks(project, repoPath, agentsHome string) error {
 			continue
 		}
 		stem := strings.TrimSuffix(name, ext)
+		// D12: the selection vocabulary is the rule STEM, never the
+		// scope-prefixed projected filename below.
+		if !sel.Selected(stem) {
+			continue
+		}
 		src := filepath.Join(projectRulesDir, name)
 		wanted[project+"--"+stem+".md"] = src
 	}
@@ -491,7 +499,7 @@ func (c *claude) ensureUserRules(agentsHome string) error {
 }
 
 func (c *claude) ensureUserSettings(agentsHome string) error {
-	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, "global", c.ID(), "global")
+	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, "global", c.ID(), userHomeHookSelection, "global")
 	if err != nil {
 		return err
 	}
@@ -554,12 +562,11 @@ func (c *claude) createSkillsLinks(project, repoPath, agentsHome string) error {
 func (c *claude) RemoveLinks(project, repoPath string) error {
 	agentsHome := config.AgentsHome()
 
-	mcpPath := filepath.Join(repoPath, claudeMCPFile)
 	return errors.Join(
 		c.removeProjectRuleLinks(project, repoPath, agentsHome),
 		c.removeProjectSettingsLink(project, repoPath, agentsHome),
-		links.RemoveIfSymlinkUnder(mcpPath, agentsHome),
-		removeHardlinkedManaged(mcpPath, claudeMCPSources(agentsHome, project)),
+		removeMCPArtifact(c.io, agentsHome, project,
+			filepath.Join(repoPath, claudeMCPFile), claudeMCPCandidates),
 		c.removeScopedDirLinks(filepath.Join(repoPath, claudeDir, "agents"), agentsHome),
 		c.removeScopedDirLinks(filepath.Join(repoPath, claudeDir, "skills"), agentsHome),
 		c.removeScopedDirLinks(filepath.Join(repoPath, claudeAgentsBucketDir, "skills"), agentsHome),
@@ -589,11 +596,11 @@ func (c *claude) removeProjectRuleLinks(project, repoPath, agentsHome string) er
 }
 
 func (c *claude) removeProjectSettingsLink(project, repoPath, agentsHome string) error {
-	projectBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), project)
+	projectBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), removalHookSelection, project)
 	if err == nil && len(projectBundles) > 0 {
 		_ = removeManagedRenderedHookFile(c.io, projectBundles, filepath.Join(repoPath, claudeDir, claudeSettingsLocalJSON), renderClaudeHookSettings)
 	} else {
-		globalBundles, globalErr := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global")
+		globalBundles, globalErr := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), removalHookSelection, "global")
 		if globalErr == nil && len(globalBundles) > 0 {
 			_ = removeManagedRenderedHookFile(c.io, globalBundles, filepath.Join(repoPath, claudeDir, claudeSettingsLocalJSON), renderClaudeHookSettings)
 		}
@@ -633,19 +640,6 @@ func isPreExistingManagedLink(path, source string) bool {
 	return links.IsManagedFileLink(path)
 }
 
-// claudeMCPSources enumerates every canonical .mcp.json source path
-// linkProjectMCP could have linked, so RemoveLinks can drop a Windows hard
-// link (no reparse point) the same way RemoveIfSymlinkUnder drops a symlink.
-func claudeMCPSources(agentsHome, project string) []string {
-	var srcs []string
-	for _, scope := range scopedNames(project) {
-		for _, name := range []string{"claude.json", "mcp.json"} {
-			srcs = append(srcs, filepath.Join(agentsHome, "mcp", scope, name))
-		}
-	}
-	return srcs
-}
-
 // claudeRuleSources enumerates the canonical project-rule source paths
 // createRulesLinks could have linked for a given link stem. The repo link is
 // always named "<project>--<stem>.md" but the source keeps its original
@@ -674,11 +668,12 @@ func isClaudeAgentDir(path string) bool {
 //     unmanaged user content and silently skipped — matching the
 //     lifecycle-side collectClaudeBrokenLinks contract.
 //
-//  2. .mcp.json — single-file managed link at the repo root. Healthy when
-//     hard-linked to the canonical source under <agentsHome>/mcp/<project>/mcp.json;
-//     reported broken when the link is present but does not resolve to a
-//     known canonical (delegated to ScanSingleFileLinks per the
-//     diagnostics-helpers contract).
+//  2. .mcp.json — a RENDERED managed file at the repo root (D15): the
+//     merged, filtered MCP resolution, not a link. A rendered file is
+//     therefore never "broken". What IS still reported is a STALE managed
+//     link left at that path by a pre-D15 binary whose target has since
+//     gone, so an un-converged repo stays visible until the next refresh
+//     or removal rewrites the path.
 //
 // PlatformID is set on every returned BrokenLink so JSON consumers can
 // self-describe per-entry.
@@ -714,25 +709,27 @@ func (c *claude) brokenRuleLinks(repoPath string) []BrokenLink {
 	return broken
 }
 
-// brokenMCPLink classifies the .mcp.json single-file managed link.
+// brokenMCPLink classifies whatever currently sits at .mcp.json.
 //
-// .mcp.json on POSIX is a managed symlink to the canonical mcp source under
-// <agentsHome>/mcp/<project>/mcp.json; on Windows the managed link layer
-// renders it as a hard link. The diagnostic contract that the legacy
-// lifecycle path enforced (collectSingleFileBrokenLinks → managedLinkBroken)
-// is "report broken only when the entry is a resolvable managed link AND its
-// target is missing" — a hard-linked or absent .mcp.json is silently passed
-// over. Preserving that contract exactly is what keeps doctor_test's
-// TestCollectBrokenLinks_BrokenClaudeMCP and TestCountProjectLinks_AllHealthyVariants
-// green under the new BrokenLinkReporter delegation.
+// Under D15 the healthy shape is a RENDERED managed file, which
+// classifyManagedLink reports as linkStateNotALink and this helper therefore
+// passes over — a rendered artifact can never be a broken link. The helper
+// survives the whole-file-link retirement because a repo last refreshed by a
+// pre-D15 binary still carries a managed symlink (POSIX) or hard link
+// (Windows) there; once its canonical target is gone that dangling link is a
+// genuine broken link and must stay reported until a refresh or removal
+// converges the path.
+//
+// The diagnostic contract that the legacy lifecycle path enforced
+// (collectSingleFileBrokenLinks → managedLinkBroken) is "report broken only
+// when the entry is a resolvable managed link AND its target is missing" — an
+// absent, hard-linked, or rendered .mcp.json is silently passed over.
 //
 // Note: ScanSingleFileLinks is intentionally NOT used here. Its semantics
 // flag every resolvable managed link as broken unless it is hard-linked to a
 // canonical source — that matches cursor's hard-link-only contract but not
 // claude's mixed symlink/hardlink model. project and agentsHome are accepted
-// to keep the signature uniform with the rules helper (they are unused
-// today, but parameterizing now means P3's CountLinks/Badge migration can
-// share the helper without a signature churn).
+// to keep the signature uniform with the rules helper.
 func (c *claude) brokenMCPLink(_, repoPath, _ string) []BrokenLink {
 	linkPath := filepath.Join(repoPath, claudeMCPFile)
 	state, raw := classifyManagedLink(linkPath)
