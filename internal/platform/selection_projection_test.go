@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,16 +114,30 @@ func (f selectionFixture) assertCanonicalStoreIntact(t *testing.T) {
 	}
 }
 
+// renderedNeedle encodes a filesystem path the way it actually appears INSIDE
+// the rendered JSON. A Windows path separator is a backslash, which JSON
+// escapes, so the raw path is never a substring of the rendered document
+// there — comparing against the encoded form keeps the oracle identical on
+// every OS instead of only matching on POSIX.
+func renderedNeedle(t *testing.T, command string) string {
+	t.Helper()
+	encoded, err := json.Marshal(command)
+	if err != nil {
+		t.Fatalf("encoding %q: %v", command, err)
+	}
+	return string(encoded[1 : len(encoded)-1])
+}
+
 func assertRenderedMentions(t *testing.T, rendered, command string) {
 	t.Helper()
-	if !strings.Contains(rendered, command) {
+	if !strings.Contains(rendered, renderedNeedle(t, command)) {
 		t.Fatalf("expected rendered hooks to contain %q, got:\n%s", command, rendered)
 	}
 }
 
 func assertRenderedOmits(t *testing.T, rendered, command string) {
 	t.Helper()
-	if strings.Contains(rendered, command) {
+	if strings.Contains(rendered, renderedNeedle(t, command)) {
 		t.Fatalf("expected rendered hooks to drop %q, got:\n%s", command, rendered)
 	}
 }

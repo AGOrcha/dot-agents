@@ -120,6 +120,32 @@ func TestListCanonicalRuleFilesMissing(t *testing.T) {
 	}
 }
 
+// TestListCanonicalRuleFilesBucketMasquerade pins the OS-independent split
+// between "scope absent" (a legitimate no-op callers swallow via
+// os.IsNotExist) and "scope exists but is not listable". Windows maps
+// os.ReadDir on a regular-file path to a NotExist-class error, so without the
+// explicit Lstat probe `da config verify` would report "nothing de-selected"
+// off a store it could not read.
+func TestListCanonicalRuleFilesBucketMasquerade(t *testing.T) {
+	agentsHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(agentsHome, "rules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsHome, "rules", "proj"), []byte("masquerade"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ListCanonicalRuleFiles(agentsHome, "proj")
+	if err == nil {
+		t.Fatal("expected an error for a rules scope that is a regular file")
+	}
+	if os.IsNotExist(err) {
+		t.Errorf("a masquerading bucket must not look absent, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "is not a listable directory") {
+		t.Errorf("error %q must name the corruption", err)
+	}
+}
+
 // TestResolveCanonicalRuleFileStatErrorSurfaced covers the real-error branch:
 // a candidate whose immediate parent directory is unreadable must surface a
 // distinct error, not the generic "rule not found" message a legitimately
