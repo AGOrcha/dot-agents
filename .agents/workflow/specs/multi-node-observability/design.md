@@ -37,6 +37,8 @@ Each assumption fails once a second node, a teammate, or a CI runner contributes
 - Each event goes only to backends that its source project's owner allows.
 - The dashboard supports improving the process: see a trend, review a run, record a finding, change
   a skill, rule, or prompt, and compare results before and after.
+- The same dashboard shows the work itself: plans, tasks, specs, how they connect, and which parts of
+  the code they touch.
 - A single user on one machine needs no backend, account, or network.
 
 ## Decisions
@@ -245,7 +247,7 @@ Retention is set separately for each kind of data:
 
 | Kind | Contents |
 |---|---|
-| Full content | Summaries, reviewer notes, names, and commit references |
+| Full content | Summaries, reviewer notes, names, commit references, work items, documents, and the code map (D19) |
 | Metrics | The fields in the metrics level (D7) |
 | Totals | Per-period totals that identify no run or person |
 
@@ -269,30 +271,42 @@ would send it again.
 *Rejected:* one duration for everything (it forces a choice between losing trends and keeping
 sensitive text); deleting whole events (a later sync would restore them).
 
-### D19 — The backend describes work items but does not own them *(proposed)*
+### D19 — One dashboard shows the work, its results, and the code it touches *(direction maintainer-confirmed; details proposed)*
 
-An iteration that names only a plan and task cannot be understood by a node or teammate who does not
-have those files. The log therefore also carries descriptions of the work itself:
+Work and results are one connected graph with one dashboard, one API, and one deployment. It shows
+the same active state as the CLI and the project files, in three views:
 
-| Item | What is recorded |
+| View | What it shows |
 |---|---|
-| Plan and task | ID, title, status, dependencies, kind of work, and links to its spec or proposal |
-| Proposal and spec | ID, title, status, and a link to the document at a specific commit |
+| Detail | A plan, task, spec, or proposal: its text, status, dependencies, attempts, and outcomes |
+| Graph | How items connect, from proposal to spec, plan, task, attempt, and outcome |
+| Architecture map | The parts of the code and how they depend on each other, annotated with the specs, active tasks, and results that touch each part |
 
-This lets the dashboard follow work from a proposal through its spec, plan, and tasks to each
-attempt and its outcome. Document text stays in git.
+The map's structure comes from the code graph. A task is placed on it by the files it declares it
+will change, and an attempt by the files it did change. Work that declares no files is listed beside
+the map, never guessed onto it.
 
-These are read-only copies. Plan and task state keeps its own authority, set by the project's
-work-tracking backend. Each copy records the revision it came from, and the newest revision in that
-authority wins, not the latest to arrive. The dashboard never writes task state, and nothing decides
-which work is eligible from these copies. The two stores stay in separate databases even when one
-deployment hosts both.
+**Only one thing stays separate: how each kind of data is written.** Results are events that are
+added and never changed. Task state changes in place, so it needs conflict checks, and its authority
+remains the project's work-tracking backend. The dashboard reads that authority directly when it can:
+project files and the state ref on a user's own machine, or a work-tracking backend hosted in the same
+deployment. Otherwise nodes publish read-only copies.
 
-A description belongs to a project and follows its route (D6). Proposals kept in a user's private
-config are not published. A published item that came from one says only that a private source exists.
+Each copy records the revision it came from. The newest revision in the authority wins, not the latest
+to arrive, and the dashboard shows how old a copy is. Copies never decide which work is eligible. A
+future action in the dashboard, such as changing a task's status, goes through the work-tracking
+backend like any other client. Whether one deployment uses one database or several is an
+implementation choice, not part of this contract.
 
-*Rejected:* making the observability backend the authority for tasks (task updates need conflict
-checks and leases, which an append-only event log does not provide); looking tasks up in git when
+Work items, documents, and the code map are full content (D7, D18), so metrics-only mirrors never
+receive them. They follow their project's route (D6). Proposals kept in a user's private config are
+not published. A published item that came from one says only that a private source exists.
+
+Views ship in the order above. Each is useful without the next.
+
+*Rejected:* a separate dashboard for work items (splits a task from its results, which is the
+connection this spec exists to show); storing task state as observability events (two nodes could both
+claim a task, because an append-only log has no conflict check); looking items up in git when
 displayed (fails for anyone without access to the repository, and for work since archived).
 
 ## Requirements
@@ -333,6 +347,9 @@ displayed (fails for anyone without access to the repository, and for work since
 19. An event whose task or plan has no description yet is accepted and shown as unresolved. It resolves
     without being sent again once the description arrives.
 20. Archiving, renaming, or removing a plan does not make earlier work unresolved.
+21. For the same revision, the dashboard and the CLI show the same status, dependencies, and eligibility
+    for a task.
+22. Every annotation on the architecture map links to the task or attempt it came from.
 
 ## What policy cannot prevent
 
@@ -360,6 +377,8 @@ kept in the repository or its shared state ref remain readable by anyone with ac
 8. How is a pull request linked to its tasks when one covers several, or when it was opened outside
    the workflow?
 9. What counts as accepted the first time: no rejected review, no failed CI run, or both?
+10. At what level should the architecture map open: packages, detected clusters of related code, or
+    parts named by the project? Detected clusters need no upkeep but can change between builds.
 
 ## Done Criteria
 
@@ -393,6 +412,10 @@ kept in the repository or its shared state ref remain readable by anyone with ac
     its own session.
 15. An automated test delivers an iteration before its task's description, then two task revisions in
     reverse order. The iteration resolves, and the task shows the newer revision.
+16. An automated test compares every task in a fixture project between the CLI and the dashboard API and
+    finds no difference in status, dependencies, or eligibility.
+17. An automated test places a task on the architecture map by its declared files, and lists a task with
+    no declared files as unplaced.
 
 ## Rollout constraints
 
@@ -440,5 +463,5 @@ The current contracts apply until their replacements ship.
 - [unified-event-contract](../unified-event-contract/design.md): the shared event envelope, and the
   pull request and CI events used by D17.
 - [work-tracking-storage-abstraction](../work-tracking-storage-abstraction/design.md): the same move
-  away from the working tree, for plan and task state. It remains the authority for that state; D19
-  carries read-only copies.
+  away from the working tree, for plan and task state. It remains the authority for that state, and
+  its knowledge-graph views are the model for D19.
