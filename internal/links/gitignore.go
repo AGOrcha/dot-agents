@@ -55,10 +55,13 @@ const (
 // file (platform.backupSuffix — e.g. AGENTS.md.dot-agents-backup). A backup is
 // per-machine salvage of what WAS there, not content the repo wants to carry, so
 // it is ignored wherever it lands; a glob is used because the set of displaced
-// files is not knowable ahead of the projection. Both are added even when the
-// caller passes no projected paths, so the block is present (not empty) for any
-// resolved project.
-var alwaysIgnored = []string{".agentsrc.local.json", "*.dot-agents-backup"}
+// files is not knowable ahead of the projection. The last three are `da service`
+// runtime state at its default locations — the control socket, the pidfile and
+// the detached instance's log — which describe one machine's running process and
+// are recreated on every start. They are added even when the caller passes no
+// projected paths, so the block is present (not empty) for any resolved project.
+var alwaysIgnored = []string{".agentsrc.local.json", "*.dot-agents-backup",
+	".agents/active/service.sock", ".agents/active/service.pid", ".agents/active/service.log"}
 
 // neverIgnored are the committed resolved-state contract files. They are the
 // `uv.lock`-style record the whole model depends on being tracked, so they are

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -87,6 +88,13 @@ func Run(ctx context.Context, cfg Config) error {
 
 	ctl := servicehttp.NewControl(cfg.ControlSocket, sched, cancel)
 	edge := servicehttp.New(cfg.HTTPAddr, sched, bus)
+
+	// Readiness fires once BOTH listeners of THIS runtime are bound; a
+	// listener that fails to bind simply never reports, and Run returns its
+	// error instead.
+	ready := newReadyGate(listenerCount, cfg.OnReady)
+	ctl.OnListen(ready.listenerUp)
+	edge.OnListen(ready.listenerUp)
 
 	if err := sched.Start(runCtx); err != nil {
 		return err
@@ -173,6 +181,38 @@ func shutdownWithin(budget time.Duration, sched *scheduler.Scheduler, lerrc <-ch
 			undrained = append(undrained, "scheduler")
 		}
 		return fmt.Errorf("service: shutdown exceeded %s budget; abandoned: %s", budget, strings.Join(undrained, ", "))
+	}
+}
+
+// readyGate collects the per-listener bind notifications and calls the
+// caller's OnReady once the last one arrives. The notifications come from
+// two different goroutines, so the count is mutex-guarded and the callback
+// is fired exactly once.
+type readyGate struct {
+	mu        sync.Mutex
+	remaining int
+	onReady   func()
+}
+
+// newReadyGate builds a gate that fires onReady after listeners
+// notifications. A nil onReady makes every notification a no-op.
+func newReadyGate(listeners int, onReady func()) *readyGate {
+	return &readyGate{remaining: listeners, onReady: onReady}
+}
+
+// listenerUp records one bound listener and fires the readiness callback
+// when it was the last one outstanding.
+func (g *readyGate) listenerUp() {
+	g.mu.Lock()
+	if g.remaining == 0 {
+		g.mu.Unlock()
+		return
+	}
+	g.remaining--
+	fire := g.remaining == 0 && g.onReady != nil
+	g.mu.Unlock()
+	if fire {
+		g.onReady()
 	}
 }
 

@@ -589,3 +589,40 @@ func TestCtlTakeoverRefusesNonSocket(t *testing.T) {
 		t.Fatalf("non-socket occupant was modified/removed: %v %q", err, b)
 	}
 }
+
+// TestControlOnListenFiresWhenTheSocketIsBound pins the half of the
+// readiness signal that proves THIS process owns the control socket: it is
+// raised by the bind, never by a dial that the instance which won a
+// concurrent start would answer.
+func TestControlOnListenFiresWhenTheSocketIsBound(t *testing.T) {
+	c := NewControl(sockPath(t), fakeState{}, func() {})
+	bound := make(chan struct{}, 1)
+	c.OnListen(func() { bound <- struct{}{} })
+	startCtl(t, c)
+
+	select {
+	case <-bound:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnListen never fired")
+	}
+}
+
+// TestControlOnListenStaysSilentWhenTheBindFails keeps a caller from acting
+// on a control plane that lost the socket to someone else.
+func TestControlOnListenStaysSilentWhenTheBindFails(t *testing.T) {
+	socket := sockPath(t)
+	owner := NewControl(socket, fakeState{}, func() {})
+	startCtl(t, owner)
+
+	loser := NewControl(socket, fakeState{}, func() {})
+	fired := make(chan struct{}, 1)
+	loser.OnListen(func() { fired <- struct{}{} })
+	if err := loser.Serve(context.Background()); err == nil {
+		t.Fatal("Serve = nil, want the busy-socket failure")
+	}
+	select {
+	case <-fired:
+		t.Error("OnListen fired although the socket belongs to another instance")
+	default:
+	}
+}

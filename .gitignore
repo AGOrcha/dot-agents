@@ -47,6 +47,11 @@ logs/
 *.log.*
 .agents/active/scratch
 .agents/active/review/scratch
+
+# da service runtime state (machine-local: control socket, pidfile, child log)
+.agents/active/service.sock
+.agents/active/service.pid
+.agents/active/service.log
 # Environment
 .env
 .env.local

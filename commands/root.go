@@ -13,6 +13,7 @@ import (
 	"github.com/AGOrcha/dot-agents/commands/internal/rules"
 	"github.com/AGOrcha/dot-agents/commands/internal/settings"
 	"github.com/AGOrcha/dot-agents/commands/observability"
+	"github.com/AGOrcha/dot-agents/commands/service"
 	"github.com/AGOrcha/dot-agents/commands/worktree"
 	cfg "github.com/AGOrcha/dot-agents/internal/config"
 	"github.com/spf13/cobra"
@@ -225,6 +226,11 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(NewWorkflowCmd())
 	root.AddCommand(NewKGCmd())
 	root.AddCommand(NewScoreCmd())
+	root.AddCommand(service.NewCmd(service.Deps{
+		JSON:           func() bool { return Flags.JSON },
+		ErrorWithHints: ErrorWithHints,
+		ExampleBlock:   ExampleBlock,
+	}))
 	root.AddCommand(rootEvalCmd())
 	root.AddCommand(NewRunCmd())
 	root.AddCommand(worktree.NewCmd())

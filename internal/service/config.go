@@ -53,6 +53,15 @@ type Config struct {
 	// scheduler task name (tasks.IterLogIngesterName, tasks.RescoreName).
 	// Empty enables every builtin task; an unknown name is rejected.
 	EnabledTasks []string
+	// OnReady, when non-nil, is called exactly once — from Run's own
+	// goroutines — after BOTH of this runtime's listeners are bound: the
+	// control socket and the HTTP edge. It is the only sound readiness
+	// signal for a caller that has to act on its own instance being up
+	// (claim a pidfile, report a started service). Probing the socket or
+	// the address instead answers "someone is serving", which during a
+	// concurrent start is the OTHER process. It is never called when a
+	// listener fails to bind — Run returns that error instead.
+	OnReady func()
 	// Bus is the event transport backend behind the spec D4.1 EventBus
 	// interface seam. Nil constructs the in-process builtin (D4.3) — the
 	// only backend that ships in v1 per the OQ6 interface-only ruling.
