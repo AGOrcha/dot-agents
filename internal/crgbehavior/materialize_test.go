@@ -605,7 +605,7 @@ func mlTReadBuiltState(t *testing.T, seed func(string) string, task Task) (TaskS
 }
 
 // mlTAssertFailedStage checks which stage's failure came back.
-func mlTAssertFailedStage(t *testing.T, err error, wantErr error, wantMsg string) {
+func mlTAssertFailedStage(t *testing.T, err, wantErr error, wantMsg string) {
 	t.Helper()
 	if err == nil {
 		t.Fatal("readBuiltState reported success over a graph it should have refused")
