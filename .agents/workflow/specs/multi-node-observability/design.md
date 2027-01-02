@@ -279,12 +279,18 @@ the same active state as the CLI and the project files, in three views:
 | View | What it shows |
 |---|---|
 | Detail | A plan, task, spec, or proposal: its text, status, dependencies, attempts, and outcomes |
-| Graph | How items connect, from proposal to spec, plan, task, attempt, and outcome |
-| Architecture map | The parts of the code and how they depend on each other, annotated with the specs, active tasks, and results that touch each part |
+| Graph | How items connect, from proposal to spec, plan, task, attempt, and outcome, with the decisions and lessons attached to them |
+| Architecture map | The parts of the code and how they depend on each other, annotated with the specs, active tasks, results, and knowledge that touch each part |
 
 The map's structure comes from the code graph. A task is placed on it by the files it declares it
 will change, and an attempt by the files it did change. Work that declares no files is listed beside
 the map, never guessed onto it.
+
+Knowledge means decisions, lessons, and other knowledge-graph notes. The graph store can already link
+a note to code, but nothing creates those links routinely, so this view needs a linking step. A link
+is either recorded by a person or agent, or proposed because the note names a file. Proposed links are
+shown as proposed until someone confirms them. A note with no link to code appears in the graph view
+only.
 
 **Only one thing stays separate: how each kind of data is written.** Results are events that are
 added and never changed. Task state changes in place, so it needs conflict checks, and its authority
@@ -301,6 +307,9 @@ implementation choice, not part of this contract.
 Work items, documents, and the code map are full content (D7, D18), so metrics-only mirrors never
 receive them. They follow their project's route (D6). Proposals kept in a user's private config are
 not published. A published item that came from one says only that a private source exists.
+
+A user's knowledge graph can cover several projects. Only notes assigned to a project are published,
+and only to that project's route. An unassigned note stays on the node and is reported as unassigned.
 
 Views ship in the order above. Each is useful without the next.
 
@@ -349,7 +358,8 @@ displayed (fails for anyone without access to the repository, and for work since
 20. Archiving, renaming, or removing a plan does not make earlier work unresolved.
 21. For the same revision, the dashboard and the CLI show the same status, dependencies, and eligibility
     for a task.
-22. Every annotation on the architecture map links to the task or attempt it came from.
+22. Every annotation on the architecture map links to the task, attempt, or note it came from.
+23. A knowledge note is never published to a project it is not assigned to.
 
 ## What policy cannot prevent
 
@@ -416,6 +426,8 @@ kept in the repository or its shared state ref remain readable by anyone with ac
     finds no difference in status, dependencies, or eligibility.
 17. An automated test places a task on the architecture map by its declared files, and lists a task with
     no declared files as unplaced.
+18. An automated test publishes from a knowledge graph holding notes for two projects and one unassigned
+    note. Each project's backend receives only its own notes.
 
 ## Rollout constraints
 
