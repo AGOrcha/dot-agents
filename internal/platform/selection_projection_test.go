@@ -321,6 +321,28 @@ func TestProjectionSelection_CopilotInstructionsSkipDeselectedCandidate(t *testi
 	assertInstructionsSrc(t, c, paths.agentsHome, config.NewSelectionSet([]string{selUnnamedBundle}), "")
 }
 
+// TestProjectionSelection_CopilotInstructionsFallbackStatError proves the D12
+// skip does not MASK a real error further down the ladder. Skipping a
+// de-selected stem costs no filesystem call, so the first real Stat moves
+// into the `rules.<ext>` fallback ladder — and a permission-denied there must
+// still abort the search rather than be read as "no instructions source",
+// which would silently drop the managed link.
+func TestProjectionSelection_CopilotInstructionsFallbackStatError(t *testing.T) {
+	paths := newPlatformTestPaths(t)
+	scopeDir := filepath.Join(paths.agentsHome, "rules", fixtureProject)
+	mkdirAll(t, scopeDir)
+	testutil.MakeDirUnreadable(t, scopeDir)
+
+	c := NewCopilot().(*copilot)
+	got, err := c.resolveInstructionsSrc(fixtureProject, paths.agentsHome, config.NewSelectionSet([]string{"rules"}))
+	if err == nil {
+		t.Fatalf("fallback-candidate Stat error must propagate, got (%q, nil)", got)
+	}
+	if got != "" {
+		t.Errorf("src = %q alongside the error, want empty", got)
+	}
+}
+
 func assertInstructionsSrc(t *testing.T, c *copilot, agentsHome string, sel *config.SelectionSet, want string) {
 	t.Helper()
 	got, err := c.resolveInstructionsSrc(fixtureProject, agentsHome, sel)

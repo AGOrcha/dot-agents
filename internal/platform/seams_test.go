@@ -144,14 +144,16 @@ func seedCopilotChainSources(t *testing.T, agentsHome string) {
 
 // runCopilotChainEarlyReturn faults the MkdirAll for one named repo-local
 // directory and asserts copilot.CreateLinks surfaces it instead of marching
-// on. Targeting the directory by NAME (rather than by call index) keeps the
-// oracle pinned to the child that owns it: the rendered-file writers also
-// mkdir the render-provenance sidecar directory, so a positional count no
-// longer identifies a specific child.
+// on. The fault is pinned to the EXACT repo-local path rather than a
+// substring: the rendered-file writers also mkdir the render-provenance
+// sidecar directory (so a positional count no longer identifies a specific
+// child), and the subtest names ARE the directory names, so substring
+// matching would also fault every path under the subtest's own t.TempDir()
+// and collapse all three cases onto the first child.
 func runCopilotChainEarlyReturn(t *testing.T, dir string) {
 	agentsHome, repo := setupAgentsHome(t)
 	seedCopilotChainSources(t, agentsHome)
-	fakeIO := withMkdirAllError(t, dir)
+	fakeIO := withMkdirAllErrorAt(t, filepath.Join(repo, dir))
 
 	c := &copilot{io: fakeIO}
 	err := c.CreateLinks("proj", repo, allSelected)
