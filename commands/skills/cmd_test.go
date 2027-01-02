@@ -19,8 +19,8 @@ func testDeps() Deps {
 		MaximumNArgsWithHints: func(n int, hints ...string) cobra.PositionalArgs {
 			return cobra.MaximumNArgs(n)
 		},
-		RangeArgsWithHints: func(min, max int, hints ...string) cobra.PositionalArgs {
-			return cobra.RangeArgs(min, max)
+		RangeArgsWithHints: func(minArgs, maxArgs int, hints ...string) cobra.PositionalArgs {
+			return cobra.RangeArgs(minArgs, maxArgs)
 		},
 		ExactArgsWithHints: func(n int, hints ...string) cobra.PositionalArgs {
 			return cobra.ExactArgs(n)

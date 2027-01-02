@@ -494,7 +494,7 @@ func TestCopyStarterEntryStatErrorPropagates(t *testing.T) {
 // checkPathIsCrossPlatformSafe verifies that a single path is cross-platform
 // safe: absolute, lexically clean, with no double separators, and using the
 // host OS's native separator style.
-func checkPathIsCrossPlatformSafe(t *testing.T, path string, doubleSep string) {
+func checkPathIsCrossPlatformSafe(t *testing.T, path, doubleSep string) {
 	if !filepath.IsAbs(path) {
 		t.Errorf("expected absolute path, got %q", path)
 	}
