@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -46,13 +47,15 @@ func startInstance(t *testing.T) instance {
 		done <- err
 	}()
 	inst := instance{socket: socket, pidFile: pidFile, done: done}
-	waitForTasks(t, inst)
+	waitForStartup(t, inst)
 	return inst
 }
 
-// waitForTasks blocks until the control plane answers a status request,
-// which is the point at which the socket is bound and the tasks registered.
-func waitForTasks(t *testing.T, inst instance) {
+// waitForStartup blocks until the command has finished starting: the control
+// plane answers a status request AND the pidfile is claimed, which is the
+// order `run` now guarantees. Waiting on the pidfile (not just the socket)
+// is what makes the signal and second-instance assertions below race-free.
+func waitForStartup(t *testing.T, inst instance) {
 	t.Helper()
 	client := servicehttp.NewControlClient(inst.socket)
 	deadline := time.Now().Add(15 * time.Second)
@@ -60,7 +63,7 @@ func waitForTasks(t *testing.T, inst instance) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		states, err := client.Status(ctx)
 		cancel()
-		if err == nil && len(states) > 0 {
+		if _, claimed := readPIDFile(inst.pidFile); err == nil && len(states) > 0 && claimed {
 			return
 		}
 		select {
@@ -119,6 +122,39 @@ func TestService_RunStatusStopOverARealSocket(t *testing.T) {
 	if _, err := os.Stat(inst.socket); !os.IsNotExist(err) {
 		t.Errorf("the control socket outlived the service: %v", err)
 	}
+}
+
+// TestService_SecondStartIsRefusedAndLeavesThePidfileAlone drives the
+// regression over a real socket: while one service is running, starting
+// another for the same repo fails, names the running pid, and leaves that
+// instance's pidfile exactly as it was.
+func TestService_SecondStartIsRefusedAndLeavesThePidfileAlone(t *testing.T) {
+	inst := startInstance(t)
+	dir := filepath.Dir(inst.socket)
+	running, ok := readPIDFile(inst.pidFile)
+	if !ok {
+		t.Fatal("the running service has no pidfile")
+	}
+
+	out, err := execute(t, repoDeps(dir), "run",
+		"--"+controlSocketFlag, inst.socket, "--"+pidFileFlag, inst.pidFile, "--addr", "127.0.0.1:0")
+	if err == nil {
+		t.Fatalf("a second start must be refused; output:\n%s", out)
+	}
+	for _, want := range []string{"already running", strconv.Itoa(running)} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q omits %q", err, want)
+		}
+	}
+	if pid, stillThere := readPIDFile(inst.pidFile); !stillThere || pid != running {
+		t.Errorf("pidfile = (%d, %v), want the running instance's %d", pid, stillThere, running)
+	}
+
+	stopOut, err := execute(t, repoDeps(dir), "stop", "--"+controlSocketFlag, inst.socket)
+	if err != nil {
+		t.Fatalf("stop: %v\n%s", err, stopOut)
+	}
+	waitForExit(t, inst)
 }
 
 // TestService_ShutsDownOnSIGINT pins the foreground contract systemd and

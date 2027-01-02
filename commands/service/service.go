@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	svc "github.com/AGOrcha/dot-agents/internal/service"
 	servicehttp "github.com/AGOrcha/dot-agents/internal/service/http"
@@ -38,6 +39,11 @@ const iterLogDirName = "iteration-log"
 // pidFileName is the default pidfile name, placed beside the control socket
 // so one directory holds every live-service artifact.
 const pidFileName = "service.pid"
+
+// logFileName is the default name of the detached child's output file,
+// written beside the pidfile. A detached service has nowhere else to report
+// a startup failure, so its stdout and stderr land here.
+const logFileName = "service.log"
 
 // controlClient is the control-plane half the CLI talks to. Depending on the
 // interface rather than *servicehttp.ControlClient lets the command tests
@@ -64,8 +70,11 @@ type Deps struct {
 	runService    func(context.Context, svc.Config) error
 	newClient     func(socketPath string) controlClient
 	signalContext func(context.Context) (context.Context, context.CancelFunc)
-	spawn         func(args []string) (int, error)
+	spawn         func(args []string, logPath string) (*detachedChild, error)
 	pid           func() int
+	// readyTimeout bounds how long `run` waits for the runtime to answer its
+	// control socket before reporting a failed startup.
+	readyTimeout time.Duration
 }
 
 func (d Deps) withDefaults() Deps {
@@ -94,6 +103,9 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.pid == nil {
 		d.pid = os.Getpid
+	}
+	if d.readyTimeout <= 0 {
+		d.readyTimeout = defaultReadyTimeout
 	}
 	return d
 }
@@ -174,6 +186,10 @@ type paths struct {
 	controlSocket string
 	pidFile       string
 	iterLogDir    string
+	// logFile is where a detached child's output goes. It is empty for the
+	// foreground and control subcommands, which write to the caller's
+	// terminal and never redirect anything.
+	logFile string
 }
 
 // resolvePaths turns the endpoint flags into absolute locations, defaulting

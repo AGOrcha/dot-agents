@@ -19,19 +19,23 @@ const pidFilePerm = 0o644
 // differently-moded directory behind.
 const pidDirPerm = 0o755
 
-// ensurePIDFileDir creates the pidfile's parent directory. `run -d` writes
-// the pidfile before the runtime has created anything, so on a fresh repo
-// the directory may not exist yet.
-func ensurePIDFileDir(path string) error {
+// logFilePerm keeps the detached child's output readable by the user who
+// started it and by tooling that reports on the service.
+const logFilePerm = 0o644
+
+// ensureParentDir creates the parent directory of a service artifact (the
+// pidfile, the detached child's log). On a fresh repo the active directory
+// may not exist before the runtime builds it.
+func ensureParentDir(path string) error {
 	if err := fsops.MkdirAll(filepath.Dir(path), pidDirPerm); err != nil {
-		return fmt.Errorf("create pidfile dir: %w", err)
+		return fmt.Errorf("create %s dir: %w", filepath.Base(path), err)
 	}
 	return nil
 }
 
 // writePIDFile records pid at path, creating the parent directory if needed.
 func writePIDFile(path string, pid int) error {
-	if err := ensurePIDFileDir(path); err != nil {
+	if err := ensureParentDir(path); err != nil {
 		return err
 	}
 	if err := fsops.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"), pidFilePerm); err != nil {

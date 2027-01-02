@@ -4,79 +4,119 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	svc "github.com/AGOrcha/dot-agents/internal/service"
+	servicehttp "github.com/AGOrcha/dot-agents/internal/service/http"
+	"github.com/AGOrcha/dot-agents/internal/service/scheduler"
 	"github.com/AGOrcha/dot-agents/internal/service/tasks"
 )
 
-// recordingRuntime captures the config the command hands to the runtime and
-// lets a test observe the on-disk state while the service is "running".
-type recordingRuntime struct {
-	cfg     svc.Config
+// stubService stands in for both halves of a service: the runtime the run
+// command starts, and the control plane the startup wait dials. It answers
+// the control socket only once the runtime is serving, which is the ordering
+// every assertion about the pidfile and the banner depends on.
+type stubService struct {
+	mu      sync.Mutex
+	serving bool
 	calls   int
-	err     error
-	observe func()
+	cfg     svc.Config
+
+	// runErr is what the runtime returns when it stops.
+	runErr error
+	// neverServes models a runtime that dies (or hangs) before it binds.
+	neverServes bool
+	// block holds the runtime open until its context is cancelled.
+	block bool
 }
 
-func (r *recordingRuntime) run(_ context.Context, cfg svc.Config) error {
-	r.cfg = cfg
-	r.calls++
-	if r.observe != nil {
-		r.observe()
+func (s *stubService) run(ctx context.Context, cfg svc.Config) error {
+	s.mu.Lock()
+	s.calls++
+	s.cfg = cfg
+	s.serving = !s.neverServes
+	s.mu.Unlock()
+	if s.block {
+		<-ctx.Done()
 	}
-	return r.err
+	return s.runErr
 }
 
-// foregroundDeps wires a command tree whose runtime is rt and whose shutdown
-// signal never fires, so the runtime decides when the command returns.
-func foregroundDeps(dir string, rt *recordingRuntime) Deps {
-	d := repoDeps(dir)
-	d.runService = rt.run
+func (s *stubService) markServing() {
+	s.mu.Lock()
+	s.serving = true
+	s.mu.Unlock()
+}
+
+func (s *stubService) Status(context.Context) ([]scheduler.TaskState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.serving {
+		return nil, fmt.Errorf("%w: stub", servicehttp.ErrControlUnavailable)
+	}
+	return nil, nil
+}
+
+func (s *stubService) Stop(context.Context) error { return nil }
+
+func (s *stubService) runCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+func (s *stubService) runConfig() svc.Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg
+}
+
+// foregroundDeps wires a command tree whose runtime and control plane are s,
+// and whose shutdown signal never fires on its own.
+func foregroundDeps(dir string, s *stubService) Deps {
+	d := repoDeps(dir).withClient(s)
+	d.runService = s.run
 	d.signalContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
 		return context.WithCancel(ctx)
 	}
+	d.readyTimeout = time.Second
 	return d
 }
 
-func TestRun_ForegroundHoldsPidfileWhileRunningAndClearsItAfter(t *testing.T) {
-	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "service.pid")
-	var pidDuringRun int
-	rt := &recordingRuntime{observe: func() {
-		pid, ok := readPIDFile(pidFile)
-		if !ok {
-			t.Errorf("pidfile %s is absent while the service is running", pidFile)
+// waitFor polls cond until it holds or the test's patience runs out.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
 		}
-		pidDuringRun = pid
-	}}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
 
-	out, err := execute(t, foregroundDeps(dir, rt), "run", "--"+pidFileFlag, pidFile)
-	if err != nil {
-		t.Fatalf("run: %v\n%s", err, out)
-	}
-	if pidDuringRun != os.Getpid() {
-		t.Errorf("pidfile recorded pid %d, want this process's %d", pidDuringRun, os.Getpid())
-	}
-	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
-		t.Errorf("pidfile survived shutdown: %v", err)
-	}
-	if rt.calls != 1 {
-		t.Errorf("runtime ran %d times, want 1", rt.calls)
-	}
+// listenError builds the error a listener that cannot bind produces, which is
+// what the runtime hands back when a port or socket path is unusable.
+func listenError(network, addr string, cause error) error {
+	return fmt.Errorf("service/http: listen %q: %w", addr,
+		&net.OpError{Op: "listen", Net: network, Err: cause})
 }
 
 func TestRun_ForegroundBannerReportsResolvedEndpoints(t *testing.T) {
 	dir := t.TempDir()
-	rt := &recordingRuntime{}
+	s := &stubService{}
 	sock := filepath.Join(dir, "ctl.sock")
 
-	out, err := execute(t, foregroundDeps(dir, rt), "run",
+	out, err := execute(t, foregroundDeps(dir, s), "run",
 		"--"+controlSocketFlag, sock, "--addr", "127.0.0.1:7999")
 	if err != nil {
 		t.Fatalf("run: %v\n%s", err, out)
@@ -87,18 +127,19 @@ func TestRun_ForegroundBannerReportsResolvedEndpoints(t *testing.T) {
 			t.Errorf("banner omits %q:\n%s", want, out)
 		}
 	}
-	if rt.cfg.ControlSocket != sock || rt.cfg.HTTPAddr != "127.0.0.1:7999" {
-		t.Errorf("runtime config = %+v, want the flag values", rt.cfg)
+	cfg := s.runConfig()
+	if cfg.ControlSocket != sock || cfg.HTTPAddr != "127.0.0.1:7999" {
+		t.Errorf("runtime config = %+v, want the flag values", cfg)
 	}
-	if want := filepath.Join(dir, ".agents", "active", iterLogDirName); rt.cfg.IterLogDir != want {
-		t.Errorf("IterLogDir = %q, want %q", rt.cfg.IterLogDir, want)
+	if want := filepath.Join(dir, ".agents", "active", iterLogDirName); cfg.IterLogDir != want {
+		t.Errorf("IterLogDir = %q, want %q", cfg.IterLogDir, want)
 	}
 }
 
 func TestRun_ForegroundJSONBanner(t *testing.T) {
 	dir := t.TempDir()
-	rt := &recordingRuntime{}
-	deps := foregroundDeps(dir, rt)
+	s := &stubService{}
+	deps := foregroundDeps(dir, s)
 	deps.JSON = func() bool { return true }
 
 	out, err := execute(t, deps, "run", "--task", tasks.RescoreName, "--rescore-interval", "30s")
@@ -112,28 +153,163 @@ func TestRun_ForegroundJSONBanner(t *testing.T) {
 	if b.Status != bannerRunning || b.PID != os.Getpid() {
 		t.Errorf("banner = %+v, want a running banner for this process", b)
 	}
+	if b.LogFile != "" {
+		t.Errorf("a foreground run has no log file, got %q", b.LogFile)
+	}
 	if len(b.Tasks) != 1 || b.Tasks[0] != tasks.RescoreName {
 		t.Errorf("banner tasks = %v, want only the selected task", b.Tasks)
 	}
-	if rt.cfg.RescoreInterval != 30*time.Second {
-		t.Errorf("RescoreInterval = %s, want 30s", rt.cfg.RescoreInterval)
+	if s.runConfig().RescoreInterval != 30*time.Second {
+		t.Errorf("RescoreInterval = %s, want 30s", s.runConfig().RescoreInterval)
 	}
 }
 
-func TestRun_ForegroundPropagatesRuntimeFailure(t *testing.T) {
+// TestRun_ForegroundTakesOverAStalePidfileOnceItIsServing pins the claim
+// order: a pidfile left by a crashed instance is overwritten only after this
+// runtime answers its socket, and released again when it stops.
+func TestRun_ForegroundTakesOverAStalePidfileOnceItIsServing(t *testing.T) {
 	dir := t.TempDir()
-	boom := errors.New("listener bind failed")
-	rt := &recordingRuntime{err: boom}
+	pidFile := filepath.Join(dir, "service.pid")
+	if err := writePIDFile(pidFile, 4242); err != nil {
+		t.Fatal(err)
+	}
+	s := &stubService{block: true}
+	deps := foregroundDeps(dir, s)
+	fired := make(chan context.CancelFunc, 1)
+	deps.signalContext = func(parent context.Context) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(parent)
+		fired <- cancel
+		return ctx, cancel
+	}
 
-	if _, err := execute(t, foregroundDeps(dir, rt), "run"); !errors.Is(err, boom) {
+	done := make(chan error, 1)
+	go func() {
+		_, err := execute(t, deps, "run", "--"+pidFileFlag, pidFile)
+		done <- err
+	}()
+
+	shutdown := <-fired
+	waitFor(t, "the stale pidfile to be taken over", func() bool {
+		pid, ok := readPIDFile(pidFile)
+		return ok && pid == os.Getpid()
+	})
+	shutdown()
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if _, ok := readPIDFile(pidFile); ok {
+		t.Error("the pidfile survived shutdown")
+	}
+}
+
+// TestRun_ForegroundRefusesWhenAServiceIsAlreadyRunning is the bug that cost
+// a running instance its pidfile: a second start used to claim the file and
+// then die. It must now refuse, name the running pid, and leave the file be.
+func TestRun_ForegroundRefusesWhenAServiceIsAlreadyRunning(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "service.pid")
+	if err := writePIDFile(pidFile, 4242); err != nil {
+		t.Fatal(err)
+	}
+	s := &stubService{serving: true}
+
+	_, err := execute(t, foregroundDeps(dir, s), "run", "--"+pidFileFlag, pidFile)
+	if err == nil {
+		t.Fatal("expected the second start to be refused")
+	}
+	for _, want := range []string{"already running", "4242", "da service stop"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q omits %q", err, want)
+		}
+	}
+	if s.runCalls() != 0 {
+		t.Error("the runtime must not start when one is already serving")
+	}
+	if pid, ok := readPIDFile(pidFile); !ok || pid != 4242 {
+		t.Errorf("pidfile = (%d, %v), want the running instance's 4242 untouched", pid, ok)
+	}
+}
+
+// TestRun_ForegroundReportsAPortClash covers the second-repo case: the HTTP
+// edge port is shared by every repo, so the clash must name the address and
+// the flag that moves it.
+func TestRun_ForegroundReportsAPortClash(t *testing.T) {
+	dir := t.TempDir()
+	s := &stubService{neverServes: true,
+		runErr: listenError("tcp", "127.0.0.1:7878", errors.New("bind: address already in use"))}
+
+	_, err := execute(t, foregroundDeps(dir, s), "run", "--addr", "127.0.0.1:7878")
+	if err == nil {
+		t.Fatal("expected the bind failure to fail the command")
+	}
+	for _, want := range []string{"could not bind the HTTP edge to 127.0.0.1:7878", "address already in use", "--addr"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q omits %q", err, want)
+		}
+	}
+	if _, ok := readPIDFile(filepath.Join(dir, ".agents", "active", pidFileName)); ok {
+		t.Error("a failed start must not leave a pidfile")
+	}
+}
+
+// TestRun_ForegroundReportsAnUnusableControlSocket covers the long-path case:
+// a repo path too long for a Unix socket fails the bind, and the hint names
+// the flag that shortens it.
+func TestRun_ForegroundReportsAnUnusableControlSocket(t *testing.T) {
+	dir := t.TempDir()
+	s := &stubService{neverServes: true,
+		runErr: listenError("unix", "/very/long/path/service.sock", errors.New("invalid argument"))}
+
+	_, err := execute(t, foregroundDeps(dir, s), "run")
+	if err == nil {
+		t.Fatal("expected the bind failure to fail the command")
+	}
+	for _, want := range []string{"could not bind the control socket", "invalid argument", "--control-socket"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q omits %q", err, want)
+		}
+	}
+}
+
+func TestRun_ForegroundReportsARuntimeThatStopsWithoutServing(t *testing.T) {
+	dir := t.TempDir()
+	s := &stubService{neverServes: true}
+
+	_, err := execute(t, foregroundDeps(dir, s), "run")
+	if err == nil || !strings.Contains(err.Error(), "before it began serving") {
+		t.Fatalf("err = %v, want a failed-start error", err)
+	}
+}
+
+func TestRun_ForegroundReportsARuntimeThatNeverAnswers(t *testing.T) {
+	dir := t.TempDir()
+	s := &stubService{neverServes: true, block: true}
+	deps := foregroundDeps(dir, s)
+	deps.readyTimeout = 50 * time.Millisecond
+
+	_, err := execute(t, deps, "run", "--"+controlSocketFlag, filepath.Join(dir, "ctl.sock"))
+	if err == nil {
+		t.Fatal("expected a readiness timeout")
+	}
+	if !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("error %q should say the service never answered", err)
+	}
+}
+
+func TestRun_ForegroundPropagatesARuntimeFailureAfterStartup(t *testing.T) {
+	dir := t.TempDir()
+	boom := errors.New("task registry collapsed")
+	s := &stubService{runErr: boom}
+
+	if _, err := execute(t, foregroundDeps(dir, s), "run"); !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want it to wrap %v", err, boom)
 	}
 }
 
 func TestRun_RejectsUnknownTask(t *testing.T) {
 	dir := t.TempDir()
-	rt := &recordingRuntime{}
-	_, err := execute(t, foregroundDeps(dir, rt), "run", "--task", "not-a-task")
+	s := &stubService{}
+	_, err := execute(t, foregroundDeps(dir, s), "run", "--task", "not-a-task")
 	if err == nil {
 		t.Fatal("an unknown --task must be rejected")
 	}
@@ -142,24 +318,21 @@ func TestRun_RejectsUnknownTask(t *testing.T) {
 			t.Errorf("rejection %q omits %q", err, want)
 		}
 	}
-	if rt.calls != 0 {
+	if s.runCalls() != 0 {
 		t.Error("the runtime must not start with an invalid task list")
 	}
 }
 
-func TestRun_UnwritablePidfileFailsBeforeStarting(t *testing.T) {
+func TestRun_ForegroundReportsAnUnwritablePidfile(t *testing.T) {
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "blocker")
 	if err := os.WriteFile(blocker, []byte("not a dir"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rt := &recordingRuntime{}
-	_, err := execute(t, foregroundDeps(dir, rt), "run", "--"+pidFileFlag, filepath.Join(blocker, "service.pid"))
+	s := &stubService{}
+	_, err := execute(t, foregroundDeps(dir, s), "run", "--"+pidFileFlag, filepath.Join(blocker, "service.pid"))
 	if err == nil {
-		t.Fatal("expected a pidfile error when its parent cannot be created")
-	}
-	if rt.calls != 0 {
-		t.Error("the runtime must not start when the pidfile cannot be claimed")
+		t.Fatal("expected a pidfile error")
 	}
 }
 
@@ -188,22 +361,19 @@ func executeTo(t *testing.T, deps Deps, out io.Writer, args ...string) error {
 
 func TestRun_ForegroundFailsWhenTheBannerCannotBeWritten(t *testing.T) {
 	dir := t.TempDir()
-	rt := &recordingRuntime{}
-	deps := foregroundDeps(dir, rt)
+	deps := foregroundDeps(dir, &stubService{})
 	deps.JSON = func() bool { return true }
 
 	if err := executeTo(t, deps, failingWriter{}, "run"); err == nil {
 		t.Fatal("expected the banner write failure to surface")
 	}
-	if rt.calls != 0 {
-		t.Error("the runtime must not start when its banner could not be written")
-	}
 }
 
 func TestRun_DetachFailsWhenTheBannerCannotBeWritten(t *testing.T) {
 	dir := t.TempDir()
-	deps := foregroundDeps(dir, &recordingRuntime{})
-	deps.spawn = (&spawnRecorder{pid: 9}).spawn
+	s := &stubService{}
+	deps := foregroundDeps(dir, s)
+	deps.spawn = (&spawnRecorder{pid: 9, serves: s}).spawn
 	deps.JSON = func() bool { return true }
 
 	if err := executeTo(t, deps, failingWriter{}, "run", "-d"); err == nil {
@@ -213,46 +383,158 @@ func TestRun_DetachFailsWhenTheBannerCannotBeWritten(t *testing.T) {
 
 // ── detached mode ────────────────────────────────────────────────────────────
 
-// spawnRecorder captures the argv a detach would have executed.
+// spawnRecorder captures the argv and log path a detach would have used, and
+// models what the child does next: answer the socket, exit, or neither.
 type spawnRecorder struct {
-	args []string
-	pid  int
-	err  error
+	args    []string
+	logPath string
+	pid     int
+	err     error
+	// serves is marked as serving the moment the child starts.
+	serves *stubService
+	// exitErr, when exits is set, is the child's exit status.
+	exits   bool
+	exitErr error
 }
 
-func (s *spawnRecorder) spawn(args []string) (int, error) {
-	s.args = args
-	return s.pid, s.err
+func (s *spawnRecorder) spawn(args []string, logPath string) (*detachedChild, error) {
+	s.args, s.logPath = args, logPath
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.serves != nil {
+		s.serves.markServing()
+	}
+	child := &detachedChild{pid: s.pid, exited: make(chan error, 1)}
+	if s.exits {
+		child.exited <- s.exitErr
+	}
+	return child, nil
 }
 
-func TestRun_DetachWritesPidfileAndReturnsWithoutRunningInProcess(t *testing.T) {
+// TestRun_DetachSucceedsOnlyAfterTheChildAnswers is the contract `-d` now
+// carries: success means a service is serving, and the pidfile stays the
+// child's to write.
+func TestRun_DetachSucceedsOnlyAfterTheChildAnswers(t *testing.T) {
 	dir := t.TempDir()
-	rt := &recordingRuntime{}
-	sp := &spawnRecorder{pid: 4242}
-	deps := foregroundDeps(dir, rt)
+	s := &stubService{}
+	sp := &spawnRecorder{pid: 4242, serves: s}
+	deps := foregroundDeps(dir, s)
 	deps.spawn = sp.spawn
 
 	out, err := execute(t, deps, "run", "-d")
 	if err != nil {
 		t.Fatalf("run -d: %v\n%s", err, out)
 	}
-	if rt.calls != 0 {
+	if s.runCalls() != 0 {
 		t.Error("run -d must not run the service in this process")
 	}
-	pidFile := filepath.Join(dir, ".agents", "active", pidFileName)
-	pid, ok := readPIDFile(pidFile)
-	if !ok || pid != 4242 {
-		t.Errorf("pidfile %s = (%d, %v), want the child pid 4242", pidFile, pid, ok)
+	logPath := filepath.Join(dir, ".agents", "active", logFileName)
+	if sp.logPath != logPath {
+		t.Errorf("child log = %q, want %q", sp.logPath, logPath)
 	}
-	if !strings.Contains(out, "da service detached (pid 4242)") {
-		t.Errorf("banner does not report the detached child:\n%s", out)
+	if !strings.Contains(out, "da service detached (pid 4242)") || !strings.Contains(out, logPath) {
+		t.Errorf("banner must report the child and its log:\n%s", out)
+	}
+	if _, ok := readPIDFile(filepath.Join(dir, ".agents", "active", pidFileName)); ok {
+		t.Error("the starting command must leave the pidfile to the serving child")
+	}
+}
+
+// TestRun_DetachReportsAChildThatDies is the false-success bug: the child
+// could not bind, exited, and `-d` still printed a pid and exited 0.
+func TestRun_DetachReportsAChildThatDies(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "service.log")
+	if err := os.WriteFile(logPath, []byte("✗ Error: could not bind the HTTP edge to 127.0.0.1:7878\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp := &spawnRecorder{pid: 77, exits: true, exitErr: errors.New("exit status 1")}
+	deps := foregroundDeps(dir, &stubService{neverServes: true})
+	deps.spawn = sp.spawn
+
+	_, err := execute(t, deps, "run", "-d", "--log-file", logPath)
+	if err == nil {
+		t.Fatal("a child that died must fail the command")
+	}
+	for _, want := range []string{"pid 77", "before it began serving",
+		"could not bind the HTTP edge", "exit status 1", logPath} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q omits %q", err, want)
+		}
+	}
+	if _, ok := readPIDFile(filepath.Join(dir, ".agents", "active", pidFileName)); ok {
+		t.Error("a failed detach must not leave a pidfile")
+	}
+}
+
+func TestRun_DetachReportsAChildThatNeverAnswers(t *testing.T) {
+	dir := t.TempDir()
+	sp := &spawnRecorder{pid: 78}
+	deps := foregroundDeps(dir, &stubService{neverServes: true})
+	deps.spawn = sp.spawn
+	deps.readyTimeout = 50 * time.Millisecond
+
+	_, err := execute(t, deps, "run", "-d")
+	if err == nil {
+		t.Fatal("a child that never answers must fail the command")
+	}
+	for _, want := range []string{"pid 78", "did not answer", logFileName} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q omits %q", err, want)
+		}
+	}
+}
+
+// TestRun_DetachStopsWaitingWhenTheCallerCancels keeps a Ctrl-C during the
+// readiness wait from being reported as a startup failure of its own.
+func TestRun_DetachStopsWaitingWhenTheCallerCancels(t *testing.T) {
+	dir := t.TempDir()
+	deps := foregroundDeps(dir, &stubService{neverServes: true})
+	deps.spawn = (&spawnRecorder{pid: 5}).spawn
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cmd := NewCmd(deps)
+	cmd.SetContext(ctx)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"run", "-d"})
+	if err := cmd.Execute(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestRun_DetachRefusesWhenAServiceIsAlreadyRunning(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "service.pid")
+	if err := writePIDFile(pidFile, 4242); err != nil {
+		t.Fatal(err)
+	}
+	sp := &spawnRecorder{pid: 9}
+	deps := foregroundDeps(dir, &stubService{serving: true})
+	deps.spawn = sp.spawn
+
+	_, err := execute(t, deps, "run", "-d", "--"+pidFileFlag, pidFile)
+	if err == nil {
+		t.Fatal("expected the second detach to be refused")
+	}
+	if !strings.Contains(err.Error(), "already running") || !strings.Contains(err.Error(), "4242") {
+		t.Errorf("error %q should name the running instance", err)
+	}
+	if sp.args != nil {
+		t.Error("no child may be started when a service is already serving")
+	}
+	if pid, ok := readPIDFile(pidFile); !ok || pid != 4242 {
+		t.Errorf("pidfile = (%d, %v), want the running instance's 4242 untouched", pid, ok)
 	}
 }
 
 func TestRun_DetachPassesResolvedValuesToTheChild(t *testing.T) {
 	dir := t.TempDir()
-	sp := &spawnRecorder{pid: 11}
-	deps := foregroundDeps(dir, &recordingRuntime{})
+	s := &stubService{}
+	sp := &spawnRecorder{pid: 11, serves: s}
+	deps := foregroundDeps(dir, s)
 	deps.spawn = sp.spawn
 
 	_, err := execute(t, deps, "run", "-d",
@@ -286,7 +568,7 @@ func TestRun_DetachPassesResolvedValuesToTheChild(t *testing.T) {
 func TestRun_DetachReportsSpawnFailure(t *testing.T) {
 	dir := t.TempDir()
 	sp := &spawnRecorder{err: errors.New("fork failed")}
-	deps := foregroundDeps(dir, &recordingRuntime{})
+	deps := foregroundDeps(dir, &stubService{})
 	deps.spawn = sp.spawn
 
 	_, err := execute(t, deps, "run", "-d")
@@ -298,46 +580,23 @@ func TestRun_DetachReportsSpawnFailure(t *testing.T) {
 			t.Errorf("error %q omits %q", err, want)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".agents", "active", pidFileName)); !os.IsNotExist(err) {
-		t.Errorf("a failed detach must not leave a pidfile: %v", err)
-	}
 }
 
-func TestRun_DetachReportsAnUnwritablePidfile(t *testing.T) {
-	dir := t.TempDir()
-	// A directory where the pidfile belongs: the parent exists, so the
-	// failure lands on the write itself, after the child is already up.
-	pidPath := filepath.Join(dir, pidFileName)
-	if err := os.Mkdir(pidPath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	deps := foregroundDeps(dir, &recordingRuntime{})
-	deps.spawn = (&spawnRecorder{pid: 8}).spawn
-
-	_, err := execute(t, deps, "run", "-d", "--"+pidFileFlag, pidPath)
-	if err == nil {
-		t.Fatal("expected the pidfile write failure to surface")
-	}
-	if !strings.Contains(err.Error(), pidPath) {
-		t.Errorf("error %q should name the pidfile", err)
-	}
-}
-
-func TestRun_DetachUnwritablePidfileDir(t *testing.T) {
+func TestRun_DetachReportsAnUnusableLogDirectory(t *testing.T) {
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "blocker")
 	if err := os.WriteFile(blocker, []byte("not a dir"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sp := &spawnRecorder{pid: 7}
-	deps := foregroundDeps(dir, &recordingRuntime{})
+	deps := foregroundDeps(dir, &stubService{})
 	deps.spawn = sp.spawn
 
-	_, err := execute(t, deps, "run", "-d", "--"+pidFileFlag, filepath.Join(blocker, "service.pid"))
+	_, err := execute(t, deps, "run", "-d", "--log-file", filepath.Join(blocker, logFileName))
 	if err == nil {
-		t.Fatal("expected a pidfile-directory error")
+		t.Fatal("expected a log-directory error")
 	}
 	if sp.args != nil {
-		t.Error("the child must not be spawned when the pidfile dir cannot be created")
+		t.Error("the child must not be spawned when its log cannot be created")
 	}
 }

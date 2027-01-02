@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -35,6 +36,7 @@ type runFlags struct {
 	rescoreInterval time.Duration
 	enabledTasks    []string
 	detach          bool
+	logFile         string
 }
 
 func newRunCmd(deps Deps) *cobra.Command {
@@ -47,8 +49,15 @@ func newRunCmd(deps Deps) *cobra.Command {
 			"/healthz and /api/tasks.\n\n" +
 			"Without -d the service runs in the foreground and exits cleanly on SIGINT\n" +
 			"or SIGTERM — that is the mode systemd or launchd should supervise. With -d\n" +
-			"the command starts a detached child, writes its pid to the pidfile and\n" +
-			"returns immediately; stop that instance with da service stop.\n\n" +
+			"the command starts a detached child, waits the moment or two it takes that\n" +
+			"child to answer its control socket, and only then writes the pidfile and\n" +
+			"returns; if the child fails to come up the command fails and quotes what\n" +
+			"the child reported. Its full output is kept in the log file. Stop a\n" +
+			"detached instance with da service stop.\n\n" +
+			"Either mode refuses to start when a service already answers the control\n" +
+			"socket: a second instance on the same socket or --addr cannot serve, and\n" +
+			"the running one keeps its pidfile. Run a second instance by giving it its\n" +
+			"own --control-socket and --addr.\n\n" +
 			"--addr binds loopback only by default; passing a non-loopback address is a\n" +
 			"deliberate decision to expose the edge beyond this machine.",
 		Args: cobra.NoArgs,
@@ -70,7 +79,9 @@ func newRunCmd(deps Deps) *cobra.Command {
 		"How often the rescorer checks for a rubric-version bump (default: the task's own interval)")
 	cmd.Flags().StringArrayVar(&f.enabledTasks, taskEnum.Name, nil, taskEnum.UsageString())
 	cmd.Flags().BoolVarP(&f.detach, "detach", "d", false,
-		"Start a detached background instance, write the pidfile and return immediately")
+		"Start a detached background instance and return once it answers its control socket")
+	cmd.Flags().StringVar(&f.logFile, "log-file", "",
+		"Where a detached instance writes its output (default: "+logFileName+" beside the pidfile)")
 	registerTaskCompletion(cmd)
 	return cmd
 }
@@ -105,49 +116,125 @@ func (d Deps) runRun(cmd *cobra.Command, f runFlags) error {
 		EnabledTasks:    f.enabledTasks,
 	}
 	if f.detach {
-		return d.runDetached(cmd.OutOrStdout(), cfg, p)
+		p.logFile = orDefault(f.logFile, filepath.Join(filepath.Dir(p.pidFile), logFileName))
+		return d.runDetached(cmd, cfg, p)
 	}
 	return d.runForeground(cmd, cfg, p)
 }
 
-// runForeground claims the pidfile, prints the startup banner and blocks in
-// the runtime until SIGINT/SIGTERM or an authorized control-plane stop brings
-// it down. The pidfile is released on the way out, but only while it still
-// holds this process's pid, so a restart that already claimed it is not
-// clobbered by a slow predecessor.
+// runForeground runs the service in this process until SIGINT/SIGTERM or an
+// authorized control-plane stop brings it down.
+//
+// The order matters: nothing on disk is touched until this runtime owns the
+// control socket. A start that loses the socket race, cannot bind the HTTP
+// edge, or dies on a too-long socket path therefore leaves a running
+// instance's pidfile exactly as it found it, and reports why it failed
+// instead of pretending to have started.
 func (d Deps) runForeground(cmd *cobra.Command, cfg svc.Config, p paths) error {
+	ctx, stop := d.signalContext(commandContext(cmd))
+	defer stop()
+	if err := d.refuseWhenRunning(ctx, p); err != nil {
+		return err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	h := d.startRuntime(runCtx, cfg)
+	if err := d.awaitReady(runCtx, cfg.ControlSocket, h); err != nil {
+		cancel()
+		h.wait()
+		return d.startupError(err, cfg)
+	}
 	pid := d.pid()
-	if err := writePIDFile(p.pidFile, pid); err != nil {
+	if err := d.claimAndAnnounce(cmd, cfg, p, pid); err != nil {
+		cancel()
+		h.wait()
 		return err
 	}
 	defer removePIDFileFor(p.pidFile, pid)
-
-	if err := d.emitBanner(cmd.OutOrStdout(), bannerRunning, pid, cfg, p); err != nil {
-		return err
-	}
-	ctx, stop := d.signalContext(commandContext(cmd))
-	defer stop()
-	return d.runService(ctx, cfg)
+	return h.wait()
 }
 
-// runDetached starts a background instance of this binary, records its pid
-// and returns immediately (spec D1). The pidfile is written here rather than
-// left to the child so the file is guaranteed present the moment the command
-// returns — the child rewrites the same pid and owns removing it at exit.
-func (d Deps) runDetached(out io.Writer, cfg svc.Config, p paths) error {
-	if err := ensurePIDFileDir(p.pidFile); err != nil {
+// claimAndAnnounce records the serving runtime's pid and prints the banner.
+// It runs only after the runtime answers, so the pidfile always describes a
+// service that is actually up.
+func (d Deps) claimAndAnnounce(cmd *cobra.Command, cfg svc.Config, p paths, pid int) error {
+	if err := writePIDFile(p.pidFile, pid); err != nil {
 		return err
 	}
-	pid, err := d.spawn(childArgs(cfg, p))
+	return d.emitBanner(cmd.OutOrStdout(), bannerRunning, pid, cfg, p)
+}
+
+// runDetached starts a background instance of this binary and returns once
+// that child answers its control socket (spec D1's "returns immediately",
+// bounded by a readiness wait: a detached start that silently died is worse
+// than a start that takes a moment longer to confirm). The child writes its
+// own pidfile after it is serving, so a failed start never disturbs the
+// pidfile of an instance that is already running.
+func (d Deps) runDetached(cmd *cobra.Command, cfg svc.Config, p paths) error {
+	ctx := commandContext(cmd)
+	if err := d.refuseWhenRunning(ctx, p); err != nil {
+		return err
+	}
+	if err := ensureParentDir(p.logFile); err != nil {
+		return err
+	}
+	child, err := d.spawn(childArgs(cfg, p), p.logFile)
 	if err != nil {
 		return d.ErrorWithHints(
 			fmt.Sprintf("could not start a detached da service: %v", err),
 			"Run `da service run` without -d to start it in the foreground and see why.")
 	}
-	if err := writePIDFile(p.pidFile, pid); err != nil {
+	if err := d.awaitChild(ctx, cfg, p, child); err != nil {
 		return err
 	}
-	return d.emitBanner(out, bannerDetached, pid, cfg, p)
+	return d.emitBanner(cmd.OutOrStdout(), bannerDetached, child.pid, cfg, p)
+}
+
+// awaitChild waits for the detached child to answer the control socket. A
+// child that exits first, or never answers, is a failed start: the error
+// quotes what the child wrote and points at its log.
+func (d Deps) awaitChild(ctx context.Context, cfg svc.Config, p paths, child *detachedChild) error {
+	client := d.newClient(cfg.ControlSocket)
+	deadline := time.Now().Add(d.readyTimeout)
+	for {
+		if d.controlAnswers(ctx, client) {
+			return nil
+		}
+		if err, exited := child.exitedNow(); exited {
+			return d.childStartupError(p, child.pid, err)
+		}
+		if err := sleepUntilNextProbe(ctx); err != nil {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return d.childTimeoutError(cfg, p, child.pid)
+		}
+	}
+}
+
+// childStartupError reports a detached child that died during startup.
+func (d Deps) childStartupError(p paths, pid int, waitErr error) error {
+	hints := []string{}
+	if tail := readLogTail(p.logFile); tail != "" {
+		hints = append(hints, "It reported: "+tail)
+	}
+	if waitErr != nil {
+		hints = append(hints, "It exited with: "+waitErr.Error())
+	}
+	hints = append(hints, "Full output: "+p.logFile)
+	return d.ErrorWithHints(
+		fmt.Sprintf("the detached da service (pid %d) stopped before it began serving", pid), hints...)
+}
+
+// childTimeoutError reports a detached child that is still alive but has not
+// answered in time.
+func (d Deps) childTimeoutError(cfg svc.Config, p paths, pid int) error {
+	return d.ErrorWithHints(
+		fmt.Sprintf("the detached da service (pid %d) did not answer %s within %s",
+			pid, cfg.ControlSocket, d.readyTimeout),
+		"Its output so far is in "+p.logFile+".",
+		fmt.Sprintf("It is still running: stop it with `kill %d` once you know why it is slow to start.", pid))
 }
 
 // childArgs is the argv of the detached child: every resolved value is passed
@@ -187,6 +274,7 @@ type banner struct {
 	IterLogDir    string   `json:"iter_log_dir"`
 	RepoDir       string   `json:"repo_dir"`
 	PIDFile       string   `json:"pidfile"`
+	LogFile       string   `json:"log_file,omitempty"`
 	Tasks         []string `json:"tasks"`
 }
 
@@ -200,6 +288,7 @@ func (d Deps) emitBanner(out io.Writer, status string, pid int, cfg svc.Config, 
 		IterLogDir:    cfg.IterLogDir,
 		RepoDir:       cfg.RepoDir,
 		PIDFile:       p.pidFile,
+		LogFile:       p.logFile,
 		Tasks:         enabledTaskNames(cfg.EnabledTasks),
 	}
 	if d.jsonOutput() {
@@ -225,6 +314,9 @@ func renderBanner(out io.Writer, b banner) {
 	fmt.Fprintf(out, "  iteration log   %s\n", b.IterLogDir)
 	fmt.Fprintf(out, "  repo            %s\n", b.RepoDir)
 	fmt.Fprintf(out, "  pidfile         %s\n", b.PIDFile)
+	if b.LogFile != "" {
+		fmt.Fprintf(out, "  log             %s\n", b.LogFile)
+	}
 	fmt.Fprintf(out, "  tasks           %s\n", strings.Join(b.Tasks, ", "))
 }
 
