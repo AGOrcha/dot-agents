@@ -234,16 +234,16 @@ func applyDenyLocks(layers []authorityLayer, locks []effectiveDenyLock, merged m
 // contributed member to the set field, or -1 when no layer did. It is the
 // provenance the deny-overrides rule needs to tell a lower allow from a higher one.
 func highestContributingRank(layers []authorityLayer, field, member string) int {
-	max := -1
+	best := -1
 	for _, l := range layers {
 		if !setHasMember(l.raw[field], member) {
 			continue
 		}
-		if r := AuthorityRankOf(l.scope); r > max {
-			max = r
+		if r := AuthorityRankOf(l.scope); r > best {
+			best = r
 		}
 	}
-	return max
+	return best
 }
 
 // denyCollisions records a collision for each lower-authority layer whose set for

@@ -25,7 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WebSocket transport. New `da observability login | sync | status` publishes local
   workflow telemetry to the endpoint configured in the `.agentsrc.json`
   `observability` block, resolving a `credential-ref` from the credential store over
-  HTTPS only. Events queue crash-safe in `.agents/active/obs-outbox/` and drain
+  HTTPS only. A stored credential is bound to the origin it was created for and is
+  never sent elsewhere, so a cloned repository cannot redirect it; credentials saved
+  by earlier dev builds have no origin and need `da observability login --from-env`
+  again. Events queue crash-safe in `.agents/active/obs-outbox/` and drain
   idempotently (server dedupes; `sync --full` rebuilds the remote from local
   `.agents/history/`); publishing is wired best-effort into `workflow checkpoint` /
   `verify record` and never changes a local command's exit. See
@@ -35,10 +38,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint requires auth and must be absolute `https:`.
 - **`da install` now maintains the managed `.gitignore` block.** Previously only `da refresh` wrote it, so a freshly-installed repo carried its projected outputs (`.codex/`, `.mcp.json`, `.vscode/mcp.json`, `AGENTS.md`, `.cursor/`, `.github/copilot-instructions.md`, `.github/hooks/`) as untracked noise until someone happened to run refresh. Install and refresh now share one step and converge on a byte-identical block, derived from the platforms' own declared outputs rather than a hardcoded list.
 - **`gitignore_projections` in `.agentsrc.json`.** Optional boolean opting a project out of the managed block; absent means enabled, and an explicit `false` also removes a block a previous run wrote.
+- **`kg build --no-recurse-submodules`.** Opts a workspace build out of indexing its member repositories — gitlink submodules and plain nested checkouts alike. The exclusion is reported, not silent: the skipped roots are named in the build summary and in the per-root status breakdown, each with the kind that found it. Each build records which roots it covered next to the graph (`.code-review-graph/da-workspace.json`) so a later `code-status` can tell a deliberately excluded root from one that was never indexed.
 
 ### Fixed
 
 - The managed `.gitignore` block now covers the `*.dot-agents-backup` sidecars install writes when it displaces a pre-existing user file (e.g. `AGENTS.md.dot-agents-backup`), which were previously left untracked.
+- **`da kg build` no longer ignores git submodules.** Enumeration went through `git ls-files`, which reports a submodule as a single gitlink and none of the files inside it, so a superproject build indexed only root-level source and still reported READY — measured live at 47 nodes / 2 files where the workspace held 5,946 nodes / 885 files. A build now indexes the superproject and every initialized submodule, merging their graphs under a per-repository namespace.
+- **`da kg build` also indexes nested member repositories.** A workspace whose members were *cloned* rather than submodule-added has nothing in the root's index pointing at them, so even a gitlink-complete enumeration indexed none of their code and still reported success. Discovery now pairs the index with a bounded working-tree walk (depth-limited, `.git` and already-found roots pruned, symlinks never followed) and reports a plain nested checkout as a member repository in its own right — same `<member-path>::<qualified-name>` scoping, same per-root counts, same readiness downgrade when one is missing.
+- **`da kg code-status` reports what was actually indexed.** Status carries a per-root breakdown (nodes, files, indexed) and a new `incomplete` state: a submodule that exists in the checkout but is absent from the graph is named, with the reason, and `ready` is false. `--require-graph` consumers refuse an incomplete graph instead of silently querying a partial one. A root the last build deliberately excluded, or indexed and found no symbols in, is reported as such and does not make the graph incomplete.
+- **Merged graph data now goes through postprocess.** Submodule graphs are merged before any derived state is computed, and one postprocess pass rebuilds flows, communities, and the FTS index over the merged rows — closing the trap where merged base tables sat next to an empty search index that still looked healthy.
+- **Merged rows are replaced, not accumulated.** A re-merge of the same submodule now clears its namespace first. `edges` carries no unique constraint, so an insert-only merge would have duplicated every submodule edge on a second merge and left symbols deleted upstream in the graph forever.
+- **No more cross-repository false edges.** CRG resolves edge endpoints by qualified name, so merging two repositories linked every `Button` to every other `Button`. Merged node names and both edge endpoints are now namespaced per repository, so an edge can only form where a real reference exists.
+- **`da workflow fanout` can no longer hang forever on its PR lookup.** The `pr_source` cycle that shells `gh pr list` ran with no deadline, so a stalled or input-waiting fetch command blocked the command indefinitely with no output. The cycle is now bounded (60s) and reports a timeout, and a cancelled exec fetch no longer waits forever on an output pipe a surviving child process still holds open.
 
 ## [0.5.0] - 2026-07-20
 

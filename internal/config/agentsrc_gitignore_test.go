@@ -11,6 +11,33 @@ import (
 	"testing"
 )
 
+// assertTriStateBool asserts a decoded tri-state pointer matches want.
+func assertTriStateBool(t *testing.T, got, want *bool) {
+	t.Helper()
+	switch {
+	case want == nil && got != nil:
+		t.Fatalf("expected nil, got %v", *got)
+	case want != nil && got == nil:
+		t.Fatalf("expected %v, got nil", *want)
+	case want != nil && *got != *want:
+		t.Fatalf("got %v, want %v", *got, *want)
+	}
+}
+
+// assertGitignoreProjectionsRoundTrip asserts the re-encoded manifest decodes
+// back to the same effective tri-state value.
+func assertGitignoreProjectionsRoundTrip(t *testing.T, encoded []byte, rc AgentsRC) {
+	t.Helper()
+	var back AgentsRC
+	if err := json.Unmarshal(encoded, &back); err != nil {
+		t.Fatalf("re-unmarshal: %v", err)
+	}
+	if back.GitignoreProjectionsEnabled() != rc.GitignoreProjectionsEnabled() {
+		t.Errorf("round-trip changed effective value: %v -> %v",
+			rc.GitignoreProjectionsEnabled(), back.GitignoreProjectionsEnabled())
+	}
+}
+
 func TestAgentsRCGitignoreProjections_DecodeRoundTrip(t *testing.T) {
 	boolPtr := func(b bool) *bool { return &b }
 
@@ -48,14 +75,7 @@ func TestAgentsRCGitignoreProjections_DecodeRoundTrip(t *testing.T) {
 				t.Fatalf("unmarshal: %v", err)
 			}
 
-			switch {
-			case tc.want == nil && rc.GitignoreProjections != nil:
-				t.Fatalf("expected nil, got %v", *rc.GitignoreProjections)
-			case tc.want != nil && rc.GitignoreProjections == nil:
-				t.Fatalf("expected %v, got nil", *tc.want)
-			case tc.want != nil && *rc.GitignoreProjections != *tc.want:
-				t.Fatalf("got %v, want %v", *rc.GitignoreProjections, *tc.want)
-			}
+			assertTriStateBool(t, rc.GitignoreProjections, tc.want)
 
 			// The key is "known": it must never land in ExtraFields, which
 			// would re-emit it twice and defeat the typed field.
@@ -74,14 +94,7 @@ func TestAgentsRCGitignoreProjections_DecodeRoundTrip(t *testing.T) {
 
 			// Round-trip stability: decoding the re-encoded form yields the
 			// same tri-state value.
-			var back AgentsRC
-			if err := json.Unmarshal(out, &back); err != nil {
-				t.Fatalf("re-unmarshal: %v", err)
-			}
-			if back.GitignoreProjectionsEnabled() != rc.GitignoreProjectionsEnabled() {
-				t.Errorf("round-trip changed effective value: %v -> %v",
-					rc.GitignoreProjectionsEnabled(), back.GitignoreProjectionsEnabled())
-			}
+			assertGitignoreProjectionsRoundTrip(t, out, rc)
 		})
 	}
 }

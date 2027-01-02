@@ -8,16 +8,40 @@ import (
 	"testing"
 )
 
+// promptUnitRefCase is one PromptUnitRefFor expectation: whether the entry is
+// source-qualified and, when it is, the canonical key/path/owner it resolves to.
+type promptUnitRefCase struct {
+	name      string
+	entry     PromptFileRef
+	wantOK    bool
+	wantKey   string
+	wantPath  string
+	wantOwner string
+}
+
+// assertPromptUnitRef asserts one PromptUnitRefFor result against its case.
+func assertPromptUnitRef(t *testing.T, ref PromptUnitRef, ok bool, tc promptUnitRefCase) {
+	t.Helper()
+	if ok != tc.wantOK {
+		t.Fatalf("qualified = %t, want %t (ref %#v)", ok, tc.wantOK, ref)
+	}
+	if !ok {
+		return
+	}
+	if ref.Key() != tc.wantKey {
+		t.Fatalf("key = %q, want %q", ref.Key(), tc.wantKey)
+	}
+	if ref.Path != tc.wantPath || ref.SourceID != tc.wantOwner {
+		t.Fatalf("ref = %#v, want path %q source %q", ref, tc.wantPath, tc.wantOwner)
+	}
+	if ref.String() != ref.Key() {
+		t.Fatalf("String() = %q, want %q", ref.String(), ref.Key())
+	}
+}
+
 func TestPromptUnitRefFor(t *testing.T) {
 	sources := SourceIndex([]Source{{ID: "team", Type: "git", URL: "file:///team"}})
-	cases := []struct {
-		name      string
-		entry     PromptFileRef
-		wantOK    bool
-		wantKey   string
-		wantPath  string
-		wantOwner string
-	}{
+	cases := []promptUnitRefCase{
 		{
 			name:      "typed object is canonical",
 			entry:     PromptFileRef{Source: "team", Path: "verifiers/ts-lint.md"},
@@ -69,21 +93,7 @@ func TestPromptUnitRefFor(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ref, ok := PromptUnitRefFor(tc.entry, sources)
-			if ok != tc.wantOK {
-				t.Fatalf("qualified = %t, want %t (ref %#v)", ok, tc.wantOK, ref)
-			}
-			if !ok {
-				return
-			}
-			if ref.Key() != tc.wantKey {
-				t.Fatalf("key = %q, want %q", ref.Key(), tc.wantKey)
-			}
-			if ref.Path != tc.wantPath || ref.SourceID != tc.wantOwner {
-				t.Fatalf("ref = %#v, want path %q source %q", ref, tc.wantPath, tc.wantOwner)
-			}
-			if ref.String() != ref.Key() {
-				t.Fatalf("String() = %q, want %q", ref.String(), ref.Key())
-			}
+			assertPromptUnitRef(t, ref, ok, tc)
 		})
 	}
 }

@@ -2,6 +2,7 @@
   "$schema": "https://agorcha.dev/schemas/agentsrc.schema.json",
   "version": 2,
   "project": "dot-agents",
+  "repo_id": "github.com/AGOrcha/dot-agents",
   "skills": [
     "research-intake",
     "research-evaluate",

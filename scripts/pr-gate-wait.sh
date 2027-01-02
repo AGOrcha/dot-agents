@@ -32,29 +32,29 @@ PR=""
 REPO=""
 INTERVAL=15
 
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage 0 ;;
     --repo)
-      [ $# -ge 2 ] || { echo "error: --repo needs a value" >&2; usage 2; }
+      [[ $# -ge 2 ]] || { echo "error: --repo needs a value" >&2; usage 2; }
       REPO="$2"; shift 2 ;;
     --interval)
-      [ $# -ge 2 ] || { echo "error: --interval needs a value" >&2; usage 2; }
+      [[ $# -ge 2 ]] || { echo "error: --interval needs a value" >&2; usage 2; }
       INTERVAL="$2"; shift 2 ;;
     --) shift; break ;;
     -*) echo "error: unknown option: $1" >&2; usage 2 ;;
     *)
-      if [ -z "$PR" ]; then PR="$1"; shift
+      if [[ -z "$PR" ]]; then PR="$1"; shift
       else echo "error: unexpected argument: $1" >&2; usage 2; fi ;;
   esac
 done
 
-[ -n "$PR" ] || { echo "error: PR number is required" >&2; usage 2; }
+[[ -n "$PR" ]] || { echo "error: PR number is required" >&2; usage 2; }
 command -v gh >/dev/null 2>&1 || { echo "error: gh CLI not found on PATH" >&2; exit 2; }
 
 # Build the shared --repo flag once (empty array when not given).
 repo_args=()
-[ -n "$REPO" ] && repo_args=(--repo "$REPO")
+[[ -n "$REPO" ]] && repo_args=(--repo "$REPO")
 
 echo "Watching checks for PR #${PR}${REPO:+ (${REPO})}..." >&2
 
@@ -63,7 +63,7 @@ echo "Watching checks for PR #${PR}${REPO:+ (${REPO})}..." >&2
 gate_rc=0
 gh pr checks "$PR" "${repo_args[@]}" --watch --interval "$INTERVAL" || gate_rc=$?
 
-if [ "$gate_rc" -eq 0 ]; then
+if [[ "$gate_rc" -eq 0 ]]; then
   echo "All checks passed for PR #${PR}." >&2
   exit 0
 fi
@@ -78,14 +78,14 @@ head_sha="$(gh pr view "$PR" "${repo_args[@]}" --json headRefOid \
   --jq '.headRefOid' 2>/dev/null || true)"
 
 run_id=""
-if [ -n "$head_sha" ]; then
+if [[ -n "$head_sha" ]]; then
   run_id="$(gh run list "${repo_args[@]}" --commit "$head_sha" \
     --json databaseId,status,conclusion \
     --jq 'map(select(.conclusion=="failure")) | .[0].databaseId' \
     2>/dev/null || true)"
 fi
 
-if [ -n "$run_id" ] && [ "$run_id" != "null" ]; then
+if [[ -n "$run_id" ]] && [[ "$run_id" != "null" ]]; then
   echo "--- failing run ${run_id} (--log-failed) ---" >&2
   gh run view "$run_id" "${repo_args[@]}" --log-failed || true
 else

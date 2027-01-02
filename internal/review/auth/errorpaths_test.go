@@ -142,12 +142,12 @@ func saveWithFailingTemp(t *testing.T, failOn string) error {
 	dir := t.TempDir()
 	orig := createTemp
 	createTemp = func(d, _ string) (tempFile, error) {
-		real, err := os.CreateTemp(d, ".users-*.tmp")
+		tmp, err := os.CreateTemp(d, ".users-*.tmp")
 		if err != nil {
 			return nil, err
 		}
-		name := real.Name()
-		_ = real.Close()
+		name := tmp.Name()
+		_ = tmp.Close()
 		return &fakeTempFile{name: name, failOn: failOn}, nil
 	}
 	defer func() { createTemp = orig }()

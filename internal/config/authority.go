@@ -251,7 +251,7 @@ func resolveAuthorityGrants(layers []authorityLayer) (map[string]AuthorityScope,
 // ONLY if the granter STRICTLY outranks any incumbent grant for that source —
 // closing the downgrade/overwrite vector where a same-or-lower-rank later layer
 // replaces a higher scope's grant.
-func applyGrantBlock(granter AuthorityScope, block map[string]AuthorityScope, grants map[string]AuthorityScope, owners map[string]int, viols *[]AuthorityViolation) {
+func applyGrantBlock(granter AuthorityScope, block, grants map[string]AuthorityScope, owners map[string]int, viols *[]AuthorityViolation) {
 	g := AuthorityRankOf(granter)
 	for _, src := range sortedGrantKeys(block) {
 		conferred := block[src]

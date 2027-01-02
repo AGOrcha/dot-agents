@@ -46,7 +46,7 @@ func snapWithPackages(sources []config.Source, refs ...string) *config.Snapshot 
 // tamperCASFile restores the write bit on a read-only published store file
 // (t3 review #2c hardening) and overwrites its content — simulating a
 // privileged post-install tamper the integrity checks must catch.
-func tamperCASFile(t *testing.T, path string, content string) {
+func tamperCASFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatalf("restore write bit: %v", err)

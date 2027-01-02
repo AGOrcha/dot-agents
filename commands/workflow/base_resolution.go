@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/AGOrcha/dot-agents/internal/credstore"
 	"github.com/AGOrcha/dot-agents/internal/events"
@@ -146,6 +147,12 @@ func credstoreHostLoader(loader *credstore.Loader) events.CredentialLoader {
 	}
 }
 
+// prSourceFetchTimeout bounds one pr_source cycle. The default source shells
+// `gh pr list`, which can stall indefinitely (network stall, a credential
+// helper waiting on input); base resolution reports a timeout instead of
+// hanging the command forever.
+const prSourceFetchTimeout = 60 * time.Second
+
 // ListOpenPRs runs one producer cycle and projects the emitted PR envelopes.
 // Because a fresh producer treats every item as new, one cycle surfaces the
 // full open-PR set. The first cycle of a fresh producer enumerates every open
@@ -155,7 +162,9 @@ func (l producerPRSourceLister) ListOpenPRs(string) ([]openPR, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pr_source producer: %w", err)
 	}
-	envs, err := producer.Cycle(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), prSourceFetchTimeout)
+	defer cancel()
+	envs, err := producer.Cycle(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("pr_source cycle: %w", err)
 	}

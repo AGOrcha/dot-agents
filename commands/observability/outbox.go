@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	cfg "github.com/AGOrcha/dot-agents/internal/config"
 	"github.com/AGOrcha/dot-agents/internal/fsops"
 )
 
@@ -110,11 +111,18 @@ type SyncReport struct {
 	Pruned      int      `json:"pruned,omitempty"`
 	Skipped     int      `json:"skipped,omitempty"`
 	Errors      []string `json:"errors,omitempty"`
+
+	// Set only by a dry run: how many events a real sync would send. There,
+	// Quarantined counts the files a real sync would quarantine.
+	DryRun  bool `json:"dry_run,omitempty"`
+	Queued  int  `json:"queued,omitempty"`
+	History int  `json:"history,omitempty"`
 }
 
 type syncOptions struct {
 	Explicit bool
 	Full     bool
+	DryRun   bool
 }
 
 func syncProject(ctx context.Context, projectDir string, deps Deps, options syncOptions) (SyncReport, error) {
@@ -126,6 +134,12 @@ func syncProject(ctx context.Context, projectDir string, deps Deps, options sync
 	obs, err := requireObservability(rc)
 	if err != nil {
 		return report, err
+	}
+	if options.DryRun {
+		if _, err := parseEndpoint(obs.Endpoint); err != nil {
+			return report, err
+		}
+		return previewSync(projectDir, rc, deps.Version, options.Full)
 	}
 	headers, endpoint, err := authorization(obs, deps.newResolver(), os.Getenv("DA_OBS_TEST_JWT"))
 	if err != nil {
@@ -157,6 +171,40 @@ func syncProject(ctx context.Context, projectDir string, deps Deps, options sync
 	if options.Explicit && (report.Retained > 0 || report.Quarantined > 0 || len(report.Errors) > 0) {
 		return report, fmt.Errorf("observability sync incomplete: %d retained, %d quarantined%s",
 			report.Retained, report.Quarantined, reportErrorSuffix(report.Errors))
+	}
+	return report, nil
+}
+
+// previewSync counts what a sync would send. It sends nothing, changes no files,
+// and needs no credential.
+func previewSync(projectDir string, rc *cfg.AgentsRC, version string, full bool) (SyncReport, error) {
+	report := SyncReport{DryRun: true}
+	dir := outboxDir(projectDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return report, fmt.Errorf("read observability outbox: %w", err)
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".obs-v1.json") {
+			continue
+		}
+		match := readyFilePattern.FindStringSubmatch(entry.Name())
+		if len(match) == 0 {
+			report.Quarantined++
+			continue
+		}
+		if _, err := parseOutboxFile(filepath.Join(dir, entry.Name()), match[1]); err != nil {
+			report.Quarantined++
+			continue
+		}
+		report.Queued++
+	}
+	if full {
+		events, err := collectHistoryEvents(projectDir, rc, version)
+		if err != nil {
+			return report, err
+		}
+		report.History = len(events)
 	}
 	return report, nil
 }

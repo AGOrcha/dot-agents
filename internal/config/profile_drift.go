@@ -142,7 +142,7 @@ func driftLeafMap(bundle map[string]any) map[string]any {
 // dot-path and each EMPTY object as a `{}` leaf (a non-root empty map is itself a
 // structural leaf). A non-empty object recurses. The root (prefix "") is never
 // emitted as a leaf — a wholly empty bundle simply yields no paths.
-func driftLeaves(prefix string, node map[string]any, out map[string]any) {
+func driftLeaves(prefix string, node, out map[string]any) {
 	if len(node) == 0 {
 		if prefix != "" {
 			out[prefix] = map[string]any{}

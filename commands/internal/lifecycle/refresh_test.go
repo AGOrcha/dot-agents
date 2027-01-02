@@ -286,7 +286,7 @@ func TestNewRefreshCmd_RunEPropagatesError(t *testing.T) {
 // "no positional arg → empty filter string" contract.
 func TestNewRefreshCmd_RunEEmptyArgsPassesEmptyFilter(t *testing.T) {
 	var seenFilter = "sentinel-not-overwritten"
-	cmd := NewRefreshCmd(depsWithRunRefresh(func(filter string, _, _ bool, _ bool) error {
+	cmd := NewRefreshCmd(depsWithRunRefresh(func(filter string, _, _, _ bool) error {
 		seenFilter = filter
 		return nil
 	}))

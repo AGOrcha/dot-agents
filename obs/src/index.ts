@@ -275,6 +275,62 @@ async function dispatchToProjectDo(
   return result.status;
 }
 
+async function ingestEvent(
+  env: Env,
+  envelope: IngestEnvelope,
+  index: number,
+  rawEvent: unknown,
+): Promise<"accepted" | "deduped" | RejectedItem> {
+  const key = eventKey(envelope.project_id, rawEvent);
+
+  if (envelope.schema_version !== 1) {
+    return rejection(index, key, "unsupported_schema", "ingest schema version is not supported");
+  }
+
+  const kind = isRecord(rawEvent) ? rawEvent.kind : null;
+  if (typeof kind === "string" && !isSupportedKind(kind)) {
+    return rejection(index, key, "unsupported_kind", "event kind is not supported");
+  }
+
+  const event = parseEvent(rawEvent);
+  if (event === null) {
+    return rejection(index, key, "invalid_event", "event does not match the v1 ingest shape");
+  }
+
+  if (envelope.project_id !== env.OBS_PROJECT_ID) {
+    return rejection(
+      index,
+      key,
+      "foreign_project",
+      "event project does not match this deployment",
+    );
+  }
+
+  try {
+    if (!(await validateEventContent(event))) {
+      return rejection(index, key, "invalid_event", "event payload or schema_hash is invalid");
+    }
+    const status = await dispatchToProjectDo(env, envelope, event);
+    if (status === "invalid_event") {
+      return rejection(
+        index,
+        key,
+        "invalid_event",
+        "score recomputation requires an existing logical iteration",
+      );
+    }
+    return status;
+  } catch {
+    return rejection(
+      index,
+      key,
+      "storage_unavailable",
+      "event storage is temporarily unavailable",
+      true,
+    );
+  }
+}
+
 async function handleIngest(request: Request, env: Env): Promise<Response> {
   let body: unknown;
   try {
@@ -290,73 +346,11 @@ async function handleIngest(request: Request, env: Env): Promise<Response> {
 
   const result: IngestResponse = { accepted: 0, deduped: 0, rejected: [] };
   for (const [index, rawEvent] of envelope.events.entries()) {
-    const key = eventKey(envelope.project_id, rawEvent);
-
-    if (envelope.schema_version !== 1) {
-      result.rejected.push(
-        rejection(index, key, "unsupported_schema", "ingest schema version is not supported"),
-      );
-      continue;
-    }
-
-    const kind = isRecord(rawEvent) ? rawEvent.kind : null;
-    if (typeof kind === "string" && !isSupportedKind(kind)) {
-      result.rejected.push(
-        rejection(index, key, "unsupported_kind", "event kind is not supported"),
-      );
-      continue;
-    }
-
-    const event = parseEvent(rawEvent);
-    if (event === null) {
-      result.rejected.push(
-        rejection(index, key, "invalid_event", "event does not match the v1 ingest shape"),
-      );
-      continue;
-    }
-
-    if (envelope.project_id !== env.OBS_PROJECT_ID) {
-      result.rejected.push(
-        rejection(
-          index,
-          key,
-          "foreign_project",
-          "event project does not match this deployment",
-        ),
-      );
-      continue;
-    }
-
-    try {
-      if (!(await validateEventContent(event))) {
-        result.rejected.push(
-          rejection(index, key, "invalid_event", "event payload or schema_hash is invalid"),
-        );
-        continue;
-      }
-      const status = await dispatchToProjectDo(env, envelope, event);
-      if (status === "invalid_event") {
-        result.rejected.push(
-          rejection(
-            index,
-            key,
-            "invalid_event",
-            "score recomputation requires an existing logical iteration",
-          ),
-        );
-        continue;
-      }
-      result[status === "accepted" ? "accepted" : "deduped"] += 1;
-    } catch {
-      result.rejected.push(
-        rejection(
-          index,
-          key,
-          "storage_unavailable",
-          "event storage is temporarily unavailable",
-          true,
-        ),
-      );
+    const outcome = await ingestEvent(env, envelope, index, rawEvent);
+    if (typeof outcome === "string") {
+      result[outcome] += 1;
+    } else {
+      result.rejected.push(outcome);
     }
   }
 
@@ -364,7 +358,7 @@ async function handleIngest(request: Request, env: Env): Promise<Response> {
 }
 
 
-async function dispatchEvents(request: Request, env: Env): Promise<Response> {
+function dispatchEvents(request: Request, env: Env): Promise<Response> {
   const id = env.PROJECT_DO.idFromName(env.OBS_PROJECT_ID);
   const internalRequest = new Request("https://project.internal/events", request);
   return env.PROJECT_DO.get(id).fetch(internalRequest);

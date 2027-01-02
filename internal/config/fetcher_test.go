@@ -331,8 +331,8 @@ func TestWriteCachedArtifactIsAtomic(t *testing.T) {
 // handed bytes that do not match what was asked for.
 func TestReadCachedArtifactRejectsTornOrCorruptBlob(t *testing.T) {
 	withPackagesCache(t)
-	real := []byte("the real artifact bytes")
-	digest := "sha256:" + sha256Hex(real)
+	original := []byte("the real artifact bytes")
+	digest := "sha256:" + sha256Hex(original)
 	// Simulate a torn/tampered cache entry: the file exists under the
 	// digest's directory, but its content does not hash to that digest.
 	if err := writeCachedArtifact(digest, []byte("corrupted-different-bytes")); err != nil {
@@ -349,8 +349,8 @@ func TestReadCachedArtifactRejectsTornOrCorruptBlob(t *testing.T) {
 // fetcher instead falls through to a real clone.
 func TestGitArtifactFetcherPinnedCacheHitRejectsCorruptBlob(t *testing.T) {
 	withPackagesCache(t)
-	real := []byte("pinned-git-blob")
-	digest := "sha256:" + sha256Hex(real)
+	original := []byte("pinned-git-blob")
+	digest := "sha256:" + sha256Hex(original)
 	if err := writeCachedArtifact(digest, []byte("torn-bytes-do-not-match-digest")); err != nil {
 		t.Fatalf("writeCachedArtifact: %v", err)
 	}
@@ -773,9 +773,9 @@ func TestOCIFetcherRejectsAdversarialBundle(t *testing.T) {
 // never matches the pin here.
 func TestOCIFetcherRejectsSpoofedDigestLabel(t *testing.T) {
 	withPackagesCache(t)
-	real := []byte("real-content")
+	original := []byte("real-content")
 	tampered := []byte("tampered-content")
-	pin := "sha256:" + sha256Hex(real)
+	pin := "sha256:" + sha256Hex(original)
 	f := &ociFetcher{puller: func(context.Context, ociRef, []byte) (ociBlob, error) {
 		return ociBlob{Data: tampered, Digest: pin, MediaType: ociArtifactMediaType, ArtifactType: ociArtifactMediaType}, nil
 	}}
