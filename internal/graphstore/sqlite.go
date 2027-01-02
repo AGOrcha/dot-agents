@@ -412,21 +412,23 @@ func (s *SQLiteStore) StoreFileNodesEdges(filePath string, nodes []NodeInfo, edg
 // Code graph — read
 // ---------------------------------------------------------------------------
 
-// nodeReadColumns and edgeReadColumns are the explicit projections every code-graph
-// read uses. They are NOT `SELECT *`: the upstream code-review-graph tool adds
+// selectNodes and selectEdges are the explicit projections every code-graph read
+// starts from. They are NOT `SELECT *`: the upstream code-review-graph tool adds
 // columns of its own to the same tables (nodes.signature, nodes.community_id,
 // edges.confidence, edges.confidence_tier), and a star projection makes every
 // read of such a database fail with "expected N destination arguments in Scan".
 // Naming the columns pins the scan order to the columns scanNode/collectEdges
 // actually consume, so extra columns are simply ignored.
 const (
-	nodeReadColumns = "id, kind, name, qualified_name, file_path, line_start, line_end, " +
-		"language, parent_name, params, return_type, modifiers, is_test, file_hash, extra, updated_at"
-	edgeReadColumns = "id, kind, source_qualified, target_qualified, file_path, line, extra, updated_at"
+	selectNodes = "SELECT id, kind, name, qualified_name, file_path, line_start, line_end, " +
+		"language, parent_name, params, return_type, modifiers, is_test, file_hash, extra, " +
+		"updated_at FROM nodes"
+	selectEdges = "SELECT id, kind, source_qualified, target_qualified, file_path, line, " +
+		"extra, updated_at FROM edges"
 )
 
 func (s *SQLiteStore) GetNode(qualifiedName string) (*GraphNode, error) {
-	row := s.db.QueryRow("SELECT "+nodeReadColumns+" FROM nodes WHERE qualified_name=?", qualifiedName)
+	row := s.db.QueryRow(selectNodes+" WHERE qualified_name=?", qualifiedName)
 	n, err := scanNode(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -435,7 +437,7 @@ func (s *SQLiteStore) GetNode(qualifiedName string) (*GraphNode, error) {
 }
 
 func (s *SQLiteStore) GetNodesByFile(filePath string) ([]GraphNode, error) {
-	rows, err := s.db.Query("SELECT "+nodeReadColumns+" FROM nodes WHERE file_path=?", filePath)
+	rows, err := s.db.Query(selectNodes+" WHERE file_path=?", filePath)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +446,7 @@ func (s *SQLiteStore) GetNodesByFile(filePath string) ([]GraphNode, error) {
 }
 
 func (s *SQLiteStore) GetEdgesBySource(qualifiedName string) ([]GraphEdge, error) {
-	rows, err := s.db.Query("SELECT "+edgeReadColumns+" FROM edges WHERE source_qualified=?", qualifiedName)
+	rows, err := s.db.Query(selectEdges+" WHERE source_qualified=?", qualifiedName)
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +455,7 @@ func (s *SQLiteStore) GetEdgesBySource(qualifiedName string) ([]GraphEdge, error
 }
 
 func (s *SQLiteStore) GetEdgesByTarget(qualifiedName string) ([]GraphEdge, error) {
-	rows, err := s.db.Query("SELECT "+edgeReadColumns+" FROM edges WHERE target_qualified=?", qualifiedName)
+	rows, err := s.db.Query(selectEdges+" WHERE target_qualified=?", qualifiedName)
 	if err != nil {
 		return nil, err
 	}
@@ -495,7 +497,7 @@ func (s *SQLiteStore) queryEdgesBatch(batch []string) ([]GraphEdge, error) {
 	for j, q := range batch {
 		args[j] = q
 	}
-	query := "SELECT " + edgeReadColumns + " FROM edges WHERE source_qualified IN (" + placeholders + ")"
+	query := selectEdges + " WHERE source_qualified IN (" + placeholders + ")"
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -528,7 +530,7 @@ func (s *SQLiteStore) SearchNodes(query string, limit int) ([]GraphNode, error) 
 	pattern := "%" + query + "%"
 	rows, err := s.queryContextGuarded(
 		ctx,
-		"SELECT "+nodeReadColumns+" FROM nodes WHERE name LIKE ? OR qualified_name LIKE ? LIMIT ?",
+		selectNodes+" WHERE name LIKE ? OR qualified_name LIKE ? LIMIT ?",
 		pattern, pattern, limit,
 	)
 	if err != nil {
@@ -951,7 +953,7 @@ type nullableNode struct {
 // apply copies the scanned nullable columns onto n, substituting the zero
 // value for NULL. modifiers is scanned but deliberately not copied: the reader
 // has never surfaced it (the Postgres reader discards it the same way) and the
-// column is still listed so the scan stays aligned with nodeReadColumns.
+// column is still listed so the scan stays aligned with selectNodes.
 func (c *nullableNode) apply(n *GraphNode) {
 	n.LineStart = int(c.lineStart.Int64)
 	n.LineEnd = int(c.lineEnd.Int64)
