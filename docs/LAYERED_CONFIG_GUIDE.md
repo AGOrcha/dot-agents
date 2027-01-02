@@ -227,9 +227,13 @@ Three rules worth committing to memory:
   A deliberate mask is spelled `["!*"]`.
 - **Same-scope contradiction is fatal.** One scope's own list declaring both `name` and `!name`
   for the same literal name aborts the resolve; pick one.
-- **De-selection is filter-only for human-authored content.** A de-selected name stops being
-  projected; the copy in the store is not deleted. `da config verify` reports every
-  present-but-unselected name so nothing becomes silently invisible.
+- **De-selection only ever deletes what it can re-fetch.** A de-selected name always stops being
+  projected. Whether its copy under `~/.agents/` is also removed depends on where that copy came
+  from: `da install` prunes a **project-scope** `skills`/`agents` entry it materialized from a
+  declared source or a locked artifact, and re-selecting the name re-materializes it from the same
+  place. Promoted content, hand-authored store content, hooks/rules/mcp, and **every global-scope
+  entry** (another repo may depend on it) are never deleted — they are filter-only, and
+  `da config verify` reports each one so nothing becomes silently invisible.
 
 **Retired forms, still accepted.** `hooks` and `mcp` used to be booleans whose `false` masked the
 layers below. That model is gone, but an old manifest keeps loading — indefinitely, with no

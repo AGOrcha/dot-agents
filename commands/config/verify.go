@@ -78,7 +78,8 @@ Checks performed:
   - selection     the D12-D16 name-selection model: legacy hooks/mcp/rules
                   declarations still accepted with a migration warning, names
                   present in the store but de-selected by the resolved
-                  selection (filter-only — the store copy is never deleted),
+                  selection — classified by provenance, since only a
+                  machine-fetched project-scope skill/agent is ever pruned —
                   and settings-backed hooks that are grandfathered always-on
   - binary        optional integrations are ready (code-review-graph)
 
@@ -687,9 +688,13 @@ const selectionNoticeSep = " | "
 //     a hook event name, a rules scope token), attributed to the layer that
 //     declared it so the fix has an address.
 //   - D14 present-but-unselected — for each ACTIVE selection, the names
-//     discovered in the store that the filter drops. De-selection in this model
-//     is FILTER-ONLY: the store copy is not deleted, it simply stops being
-//     projected, which is precisely why it must never be silently invisible.
+//     discovered in the store that the filter drops, each carrying what
+//     actually happens to its copy on disk. Most de-selection is FILTER-ONLY:
+//     the store copy stays and simply stops being projected, which is
+//     precisely why it must never be silently invisible. The one exception is
+//     a project-scope skill/agent that a resolve materialized from a declared
+//     source or a locked artifact, which the next `da install` prunes and
+//     re-selection re-materializes.
 //   - D16 settings-backed hooks — every hook event declared only inside a
 //     platform settings file, with no corresponding hook BUNDLE name. Those are
 //     grandfathered always-on and exempt from the selection filter entirely;
@@ -702,7 +707,7 @@ func verifySelection(cwd string, snap *cfg.Snapshot) VerifyCheck {
 	sel := cfg.ProjectionSelectionOf(&snap.Effective)
 
 	notices := selectionMigrationNotices(snap)
-	notices = append(notices, selectionUnselectedNotices(home, project, scopes, sel)...)
+	notices = append(notices, selectionUnselectedNotices(home, cwd, project, scopes, sel)...)
 	notices = append(notices, settingsBackedHookNotices(home, scopes)...)
 	if len(notices) == 0 {
 		return VerifyCheck{selectionCheckName, verifyPass, selectionCleanDetail(sel)}
@@ -772,17 +777,98 @@ func selectionKindsOf(sel cfg.ProjectionSelection) []selectionKind {
 // for every kind whose selection is active. An inactive kind is skipped
 // outright — there is no filter, so nothing can be dropped by one, and probing
 // the store for it would be pure noise.
-func selectionUnselectedNotices(home, project string, scopes []string, sel cfg.ProjectionSelection) []string {
+//
+// It splits along the line D14 itself draws. hooks, rules and mcp are
+// filter-only by construction — no resolve path ever machine-fetches one into
+// a project scope, and their store entries are bundles, bare files and keys
+// inside a shared document rather than discrete fetched units — so a
+// name-level notice says all there is to say about them, at either scope. The
+// same holds for every GLOBAL-scope entry under R11, whatever its provenance.
+// Only the project-scope skills/agents buckets can hold content a resolve
+// actually fetched, so only those are classified per entry.
+func selectionUnselectedNotices(home, repoPath, project string, scopes []string, sel cfg.ProjectionSelection) []string {
 	kinds := []selectionKind{
 		{"hooks", sel.Hooks, func() ([]string, error) { return discoverHookBundleNames(home, scopes) }},
 		{"rules", sel.Rules, func() ([]string, error) { return discoverRuleNames(home, scopes) }},
 		{"mcp", sel.MCP, func() ([]string, error) { return platform.ListMergedMCPServerNames(home, project) }},
 	}
+	for _, bucket := range deselectionStoreBuckets(sel) {
+		kinds = append(kinds, globalScopeSelectionKind(home, bucket))
+	}
 	var out []string
 	for _, k := range kinds {
 		out = append(out, unselectedNoticeFor(k)...)
 	}
+	return append(out, projectScopeDeselectedNotices(home, repoPath, project, sel)...)
+}
+
+// deselectionStoreBuckets are the buckets a de-selection can actually prune:
+// the ones whose project-scope entries a resolve pass materializes from a
+// declared source, keyed by exactly the name the selection list carries.
+func deselectionStoreBuckets(sel cfg.ProjectionSelection) []platform.DeselectionTarget {
+	return []platform.DeselectionTarget{
+		{Bucket: platform.CanonicalBucketSkills, Selection: sel.Skills},
+		{Bucket: platform.CanonicalBucketAgents, Selection: sel.Agents},
+	}
+}
+
+// globalScopeSelectionKind reports one bucket's de-selected GLOBAL entries by
+// name. R11 makes them filter-only whatever their provenance, so there is no
+// per-entry question to ask — only the fact that they stopped projecting.
+func globalScopeSelectionKind(home string, bucket platform.DeselectionTarget) selectionKind {
+	return selectionKind{
+		name: string(bucket.Bucket) + " (global scope)",
+		set:  bucket.Selection,
+		discover: func() ([]string, error) {
+			return platform.ListScopedResourceNames(home, bucket.Bucket, selectionGlobalScope)
+		},
+	}
+}
+
+// projectScopeDeselectedNotices classifies each de-selected project-scope
+// store entry and reports the two filter-only outcomes D14 names —
+// promoted-and-unselected and present-but-unselected — separately from the
+// re-materializable one, which the next `da install` converges away.
+func projectScopeDeselectedNotices(home, repoPath, project string, sel cfg.ProjectionSelection) []string {
+	entries, err := platform.ScanDeselected(platform.DeselectionScan{
+		AgentsHome: home,
+		RepoPath:   repoPath,
+		Project:    project,
+		// The canonical home store is the one root install ALWAYS resolves
+		// from, so a link into it (or into the content-addressed artifact
+		// store under it) is recognizable offline. A link into a fetched
+		// source cache is not, and falls back to the never-delete reading —
+		// the safe direction for a read-only report.
+		FetchRoots: []string{home},
+	}, deselectionStoreBuckets(sel))
+	if err != nil {
+		return []string{"the project-scope store could not be audited against the selection: " + err.Error()}
+	}
+	var out []string
+	for _, entry := range entries {
+		out = append(out, deselectedEntryNotice(entry))
+	}
 	return out
+}
+
+// deselectedEntryNotice renders one classified entry. Every wording states
+// what actually happens to the copy on disk, because "it stopped projecting"
+// without "and it is still there" is the invisibility D14 exists to prevent.
+func deselectedEntryNotice(entry platform.DeselectedEntry) string {
+	switch entry.Origin {
+	case platform.OriginPromoted:
+		return fmt.Sprintf(
+			"%s %q is promoted and not selected: filter-only — the store copy is the only copy (the repo path is a link back into it) and de-selection never deletes it",
+			entry.Bucket, entry.Name)
+	case platform.OriginMachineFetched:
+		return fmt.Sprintf(
+			"%s %q is de-selected and machine-fetched: the next `da install` prunes this project-scope copy; re-selecting the name re-materializes it from the same source",
+			entry.Bucket, entry.Name)
+	default:
+		return fmt.Sprintf(
+			"%s %q is present but not selected: filter-only — it stops being projected and the store copy stays, because only machine-fetched, re-materializable content is ever pruned",
+			entry.Bucket, entry.Name)
+	}
 }
 
 // unselectedNoticeFor reports one kind's de-selected names, or the reason the
@@ -802,7 +888,7 @@ func unselectedNoticeFor(k selectionKind) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf(
-		"%s present but not selected: %s — de-selection is filter-only: the store copy is NOT deleted, it simply stops being projected; list the name (or drop the exclusion token that removed it) to project it again",
+		"%s present but not selected: %s — de-selection is filter-only for these: the store copy is NOT deleted, it simply stops being projected; list the name (or drop the exclusion token that removed it) to project it again",
 		k.name, strings.Join(unselected, ", "))}
 }
 

@@ -97,9 +97,11 @@ func (f selectionFixture) projectRuleLink() string {
 	return filepath.Join(f.paths.repo, dirCursor, "rules", fixtureProject+"--"+selRuleProjectStem+".mdc")
 }
 
-// assertCanonicalStoreIntact pins R11/D14: de-selection in this PR is
-// FILTER-ONLY — the canonical store under <agentsHome> is never pruned, only
-// the repo-local projected artifacts are.
+// assertCanonicalStoreIntact pins the projection half of D14: rendering is
+// ALWAYS filter-only. CreateLinks narrows the repo-local artifacts and never
+// touches the canonical store under <agentsHome>, whatever the provenance of
+// what it filtered out. Pruning is a separate, provenance-gated install step
+// (ScanDeselected/PruneDeselected), and hooks/rules are outside it entirely.
 func (f selectionFixture) assertCanonicalStoreIntact(t *testing.T) {
 	t.Helper()
 	for _, path := range []string{

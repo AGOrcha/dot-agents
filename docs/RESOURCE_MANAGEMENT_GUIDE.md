@@ -119,9 +119,13 @@ filter **activates only once some scope declares a list**, so a project that dec
 projects everything it discovers, exactly as before; `da init` no longer fabricates `rules`,
 `hooks`, or `mcp` lists.
 
-De-selection is **filter-only** and never a delete: `da <family> remove` is what removes a
-canonical file. A de-selected name stops being projected but stays under `~/.agents/`, and
-`da config verify` reports it as present-but-unselected so it is never silently invisible.
+For `rules` and `mcp` de-selection is **filter-only** and never a delete: `da <family> remove` is
+what removes a canonical file. A de-selected name stops being projected but stays under
+`~/.agents/`, and `da config verify` reports it as present-but-unselected so it is never silently
+invisible. (`skills` and `agents` are the one exception: `da install` prunes a de-selected
+**project-scope** entry it had materialized from a declared source, because re-selecting the name
+re-fetches it. Promoted, hand-authored and global-scope entries are never pruned — see
+[Layered Configuration](./LAYERED_CONFIG_GUIDE.md#token-aware-set-union-the-selection-algorithm).)
 
 ---
 

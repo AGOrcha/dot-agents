@@ -242,3 +242,92 @@ func TestVerifySelection_SettingsReadFailureIsReported(t *testing.T) {
 	}
 	assertSelectionWarn(t, project, `settings-backed hooks could not be read for scope "proj"`)
 }
+
+// ---------- D14 provenance-classified project-scope report ----------
+
+// seedStoreSkill writes a hand-authored skill straight into
+// ~/.agents/skills/<scope>/<name>: the store copy with no source behind it.
+func seedStoreSkill(t *testing.T, scope, name string) string {
+	t.Helper()
+	dir := filepath.Join(cfg.AgentsHome(), "skills", scope, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+name+"\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// promoteStoreSkill turns a store skill into the shape `da promote` leaves: a
+// managed link at the repo-local path pointing back at the store copy, which
+// makes the store copy the only real content.
+func promoteStoreSkill(t *testing.T, project, name, storeDir string) {
+	t.Helper()
+	repoLink := filepath.Join(project, ".agents", "skills", name)
+	if err := os.MkdirAll(filepath.Dir(repoLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(storeDir, repoLink); err != nil {
+		t.Fatalf("seed promote link: %v", err)
+	}
+}
+
+// TestVerifySelection_DeselectedStoreSkillsReportTheirProvenance pins D14's
+// reporting contract: a de-selected skill that stays on disk is never silently
+// invisible, and the report says WHY it stayed — promoted content and
+// hand-authored content are distinguished, because only one of them has a repo
+// path pointing back at it.
+func TestVerifySelection_DeselectedStoreSkillsReportTheirProvenance(t *testing.T) {
+	project := withRepoLayer(t, `{"version":2,"project":"proj","skills":["keep"]}`, "")
+	seedStoreSkill(t, "proj", "keep")
+	seedStoreSkill(t, "proj", "authored")
+	promoteStoreSkill(t, project, "promoted", seedStoreSkill(t, "proj", "promoted"))
+
+	assertSelectionWarn(t, project,
+		`skills "authored" is present but not selected`,
+		"only machine-fetched, re-materializable content is ever pruned",
+		`skills "promoted" is promoted and not selected`,
+		"the store copy is the only copy")
+}
+
+// TestVerifySelection_DeselectedGlobalSkillIsReportedAsFilterOnly pins R11's
+// orthogonal invariant on the reporting side: a global-scope entry is never
+// pruned by any project's de-selection, so it is reported by name with no
+// provenance question attached.
+func TestVerifySelection_DeselectedGlobalSkillIsReportedAsFilterOnly(t *testing.T) {
+	project := withRepoLayer(t, `{"version":2,"project":"proj","skills":["keep"]}`, "")
+	seedStoreSkill(t, "global", "shared")
+
+	assertSelectionWarn(t, project,
+		"skills (global scope) present but not selected: shared",
+		"the store copy is NOT deleted")
+}
+
+// TestVerifySelection_ProjectStoreReadFailureIsReported: an unreadable
+// project-scope bucket must surface, never read as "nothing is de-selected".
+func TestVerifySelection_ProjectStoreReadFailureIsReported(t *testing.T) {
+	project := withRepoLayer(t, `{"version":2,"project":"proj","skills":["keep"]}`, "")
+	blockBucket(t, "skills", "proj")
+	assertSelectionWarn(t, project, "the project-scope store could not be audited against the selection")
+}
+
+// TestVerifySelection_DeselectedRematerializableSkillIsReportedAsPrunable:
+// a project-scope entry that merely LINKS into the store is a reference, not
+// the content, so the report says install will converge it away rather than
+// claiming it stays forever.
+func TestVerifySelection_DeselectedRematerializableSkillIsReportedAsPrunable(t *testing.T) {
+	project := withRepoLayer(t, `{"version":2,"project":"proj","skills":["keep"]}`, "")
+	shared := seedStoreSkill(t, "global", "shared")
+	projScope := filepath.Join(cfg.AgentsHome(), "skills", "proj")
+	if err := os.MkdirAll(projScope, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(projScope, "linked")); err != nil {
+		t.Fatalf("seed project-scope link: %v", err)
+	}
+
+	assertSelectionWarn(t, project,
+		`skills "linked" is de-selected and machine-fetched`,
+		"re-selecting the name re-materializes it")
+}

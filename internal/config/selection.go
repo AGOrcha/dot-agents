@@ -337,13 +337,18 @@ func (s *SelectionSet) Names() []string {
 	return s.order
 }
 
-// ProjectionSelection carries the per-kind name selections the projection layer
-// consumes. Every field may be nil, which is the common case: a project whose
-// chain declares no list for a kind gets an inactive filter for it.
+// ProjectionSelection carries the resolved per-kind name selections for all
+// FIVE set-kinds, because D12 is one model and not five: the projection layer
+// consumes Hooks/Rules/MCP to decide what is rendered, and the store-side D14
+// prune consumes Skills/Agents/Hooks to decide what a de-selection may remove.
+// Every field may be nil, which is the common case: a project whose chain
+// declares no list for a kind gets an inactive filter for it.
 type ProjectionSelection struct {
-	Hooks *SelectionSet
-	Rules *SelectionSet
-	MCP   *SelectionSet
+	Skills *SelectionSet
+	Agents *SelectionSet
+	Hooks  *SelectionSet
+	Rules  *SelectionSet
+	MCP    *SelectionSet
 }
 
 // ProjectionSelectionOf derives the projection selection from a resolved
@@ -354,16 +359,18 @@ func ProjectionSelectionOf(rc *AgentsRC) ProjectionSelection {
 		return ProjectionSelection{}
 	}
 	return ProjectionSelection{
-		Hooks: selectionFromList(rc.Hooks.selectedNames()),
-		Rules: selectionFromList(rc.Rules),
-		MCP:   selectionFromList(rc.MCP.selectedNames()),
+		Skills: DeclaredSelection(rc.Skills),
+		Agents: DeclaredSelection(rc.Agents),
+		Hooks:  DeclaredSelection(rc.Hooks.selectedNames()),
+		Rules:  DeclaredSelection(rc.Rules),
+		MCP:    DeclaredSelection(rc.MCP.selectedNames()),
 	}
 }
 
-// selectionFromList converts a resolved effective list into a SelectionSet. A
+// DeclaredSelection converts a resolved effective list into a SelectionSet. A
 // nil list is an undeclared kind (inactive); a non-nil list — including an
 // empty one — is a declaration.
-func selectionFromList(names []string) *SelectionSet {
+func DeclaredSelection(names []string) *SelectionSet {
 	if names == nil {
 		return nil
 	}
@@ -384,8 +391,9 @@ func (s *Snapshot) SelectionWarnings() []ProvenanceWarning {
 }
 
 // UnselectedNames returns the discovered names a selection excludes, sorted.
-// It is the D14 present-but-unselected report input: de-selection is
-// filter-only in this model, so content that stays in the store but stops being
+// It is the D14 present-but-unselected report input for the kinds pruning
+// never touches — hooks, rules, mcp, and every global-scope entry — whose
+// de-selection is filter-only: content that stays in the store but stops being
 // projected must never become silently invisible. An inactive selection
 // excludes nothing.
 func UnselectedNames(sel *SelectionSet, discovered []string) []string {

@@ -226,6 +226,13 @@ func runInstall(strict bool, deps InstallDeps, opts installOptions) error {
 	if err := linkInstallResources(projectName, resolvedManifest, resolvedSources, strict, deps); err != nil {
 		return err
 	}
+	// D14: the inverse half of the same pass. Linking materialized the names
+	// the selection KEEPS; this prunes the project-scope bucket copies it
+	// DROPS, but only the ones provenance proves re-materializable from the
+	// roots just used above.
+	if err := pruneDeselectedResources(projectName, projectPath, snap, resolvedSources); err != nil {
+		return err
+	}
 	if err := ensureInstallProjectDirs(projectName); err != nil {
 		return err
 	}
@@ -401,8 +408,10 @@ func linkInstallResources(projectName string, rc *config.AgentsRC, resolvedSourc
 	// Canonical resources live in the home store (~/.agents/<bucket>/<scope>/), so
 	// it is ALWAYS a valid resource source alongside any resolved project/layer
 	// sources — a skill/agent supplied by an extends layer (or by `da promote`)
-	// resolves from home even when the manifest also declares sources.
-	sources := append(append([]string{}, resolvedSources...), config.AgentsHome())
+	// resolves from home even when the manifest also declares sources. The D14
+	// prune reads the identical list (installResourceRoots), which is what makes
+	// every entry it removes provably re-linkable by this same pass.
+	sources := installResourceRoots(resolvedSources)
 	if err := linkInstallResourceList("skills", "skill", rc.Skills, projectName, sources, strict, deps); err != nil {
 		return err
 	}
