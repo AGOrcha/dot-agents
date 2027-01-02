@@ -38,8 +38,13 @@ definition:
   agent-evaluation harness. Each eval run emits an R1-shaped `iter-1.yaml`
   and is scored with `scoring.DefaultRubric()` — the **same** rubric, same
   `RubricVersion`, no eval-special scoring path. The resulting
-  `iter-1.score.yaml` sidecar is loadable by `da score iteration` and carries
-  the same explainable breakdown as any production iteration.
+  `iter-1.score.yaml` sidecar is loadable by `da score iteration <run-id>` and
+  carries the same explainable breakdown as any production iteration.
+
+`da score` reads both spaces without being handed a path, and keeps them
+apart: the active log and each eval run are scored and reported as separate
+groups, so an eval iteration never enters the active log's scores, sessions,
+totals or sidecars.
 
 An eval run leaves some objective signals **absent by construction** (its
 sandbox worktree never lands on trunk, so `landed` is absent; it declares no
@@ -50,7 +55,7 @@ signals from the vote — so an eval run is scored on the signals it does
 carry, exactly as a production iteration with the same sparse telemetry would
 be. See [`EVAL_HARNESS.md`](./EVAL_HARNESS.md) — in particular
 [How eval outcomes feed R1](./EVAL_HARNESS.md#how-eval-outcomes-feed-r1) — for
-the harness, the run-dir layout, and the `da score iteration --iter-log-dir`
+the harness, the run-dir layout, and the `da score iteration <run-id>`
 invocation that reads an eval run.
 
 ## Versioning policy

@@ -182,8 +182,8 @@ func TestBuildEmitRecordFields(t *testing.T) {
 	run := testRun(t)
 	emit := buildEmitRecord(run)
 
-	if emit.SchemaVersion != 2 || emit.Iteration != evalIteration {
-		t.Errorf("header = {v%d iter %d}, want {v2 iter %d}", emit.SchemaVersion, emit.Iteration, evalIteration)
+	if emit.SchemaVersion != 2 || emit.Iteration != EvalIteration {
+		t.Errorf("header = {v%d iter %d}, want {v2 iter %d}", emit.SchemaVersion, emit.Iteration, EvalIteration)
 	}
 	if emit.Wave != run.RunID {
 		t.Errorf("Wave = %q, want the run id %q", emit.Wave, run.RunID)

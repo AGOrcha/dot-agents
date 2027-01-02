@@ -371,15 +371,25 @@ Because an eval run is a single 1-shot sample (R4 OQ2), its iteration log always
 
 `iter-1.yaml` round-trips through `scoring.ParseIterationRecord` and `iter-1.score.yaml` through
 `scoring.PersistedScore`, so the eval run's iteration and score sidecar are directly loadable by
-`da score iteration`. Point its `--iter-log-dir` at the run's iteration-log directory:
+`da score`. An eval run is addressed **by its run ID** — no path:
 
 ```
-da score iteration 1 --iter-log-dir .agents/eval/runs/<run-id>/iteration-log
-da score iteration 1 --iter-log-dir .agents/eval/runs/<run-id>/iteration-log --recompute
+da score iteration <run-id>              # render the run's persisted iter-1 score
+da score iteration <run-id> --recompute  # re-score it and rewrite the sidecar
+da score run                             # sweep the active log + every eval run
 ```
+
+`da score run` reports each eval run as its own group, writing each run's sidecars into its own
+`iteration-log/`; a damaged or half-written run is reported and skipped without costing the
+other runs their scores. See the [**Scoring guide**](./SCORE_GUIDE.md) for the full surface.
 
 `--recompute` re-scores `iter-1.yaml` fresh under the current rubric; without it the persisted
-`iter-1.score.yaml` is rendered as-is.
+`iter-1.score.yaml` is rendered as-is. A re-score goes through this bridge's assembly
+([`RescoreRun`](../internal/eval/scoringbridge/bridge.go)), not the generic
+`scoring.BuildSignalSets` path: the generic path would resolve the record's `commit` — the
+source repo's BASE commit, which the sandbox run never landed — against the real repository and
+report a `landed` sub-score the bridge marks absent by construction. Reusing the bridge is what
+makes a re-score reproduce the stored score exactly under an unchanged rubric.
 
 Some objective signals are **absent by construction** for an eval run: an ephemeral sandbox
 worktree never lands on trunk (`landed`), eval tasks declare no `write_scope` (`scope`), and v1

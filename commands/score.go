@@ -1,8 +1,10 @@
 // Package commands hosts the `da` subcommands. score.go provides the
-// outcome-scoring command tree: `da score run` to score every iteration in
-// the active log dir and write sidecars, and `da score iteration|session` to
-// render a persisted score back. The scoring rubric and persistence live in
-// internal/scoring; this file is presentation and CLI wiring only.
+// outcome-scoring command tree: `da score run` to score every iteration log
+// the project owns (the active log plus every eval run, as separate groups)
+// and write sidecars, and `da score iteration|session` to render a persisted
+// score back. The scoring rubric and persistence live in internal/scoring;
+// log-folder discovery lives in score_log_sources.go; this file is
+// presentation and CLI wiring only.
 package commands
 
 import (
@@ -18,6 +20,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	wf "github.com/AGOrcha/dot-agents/commands/workflow"
+	"github.com/AGOrcha/dot-agents/internal/eval/scoringbridge"
 	"github.com/AGOrcha/dot-agents/internal/scoring"
 	"github.com/spf13/cobra"
 )
@@ -49,9 +52,12 @@ type hookOutcomeSource struct {
 	CorrelationID     string `json:"correlation_id,omitempty" yaml:"correlation_id,omitempty"`
 }
 
-// defaultIterLogDir is the in-repo iter-log root the CLI assumes when --iter-log-dir
-// is not passed. The path is intentionally repo-relative so commands invoked
-// from any subdirectory still resolve the right log directory.
+// defaultIterLogDir is the active iter-log root, relative to the PROJECT ROOT,
+// that the CLI assumes when --iter-log-dir is not passed. It is resolved
+// against the root projectRootDir discovers (the enclosing git worktree), not
+// against the process working directory: a bare relative path only resolves
+// from the root itself, which is why `da score` used to miss the log when run
+// from a subdirectory.
 const defaultIterLogDir = ".agents/active/iteration-log"
 
 // iterLogDirFlagName / iterLogDirFlagHelp are shared by every score subcommand
@@ -80,9 +86,16 @@ func NewScoreCmd() *cobra.Command {
 			"  da --json score session <session-id>",
 		Long: "Scores every iteration of an agent run against the versioned outcome-scoring rubric\n" +
 			"(docs/OUTCOME_SCORING_RUBRIC.md) and renders the result.\n\n" +
-			"`score run` recomputes per-iteration and per-session scores from the active iteration\n" +
-			"log and writes them as sidecars (iter-N.score.yaml, session-<id>.score.yaml).\n" +
-			"`score iteration <N>` and `score session <id>` render a persisted sidecar.",
+			"A project owns two kinds of iteration log, and `da score` works on both without\n" +
+			"being handed a path: the active orchestration log (.agents/active/iteration-log)\n" +
+			"and one log per eval run (.agents/eval/runs/<run-id>/iteration-log). They are\n" +
+			"scored and reported as separate groups — an eval run never enters the active\n" +
+			"log's scores, sessions or sidecars.\n\n" +
+			"`score run` recomputes per-iteration and per-session scores for every one of\n" +
+			"those logs and writes them as sidecars (iter-N.score.yaml, session-<id>.score.yaml).\n" +
+			"`score iteration <N>` renders a persisted sidecar from the ACTIVE log;\n" +
+			"`score iteration <run-id>` renders an eval run's. `score session <id>` finds the\n" +
+			"session in whichever log holds it.",
 	}
 	cmd.AddCommand(newScoreRunCmd())
 	cmd.AddCommand(newScoreIterationCmd())
@@ -94,9 +107,14 @@ func newScoreRunCmd() *cobra.Command {
 	var opts scoreRunOpts
 	cmd := &cobra.Command{
 		Use:   "run",
-		Short: "Score every iteration in the active log and write score sidecars",
+		Short: "Score every iteration log the project owns and write score sidecars",
+		Long: "Scores the active iteration log and every eval run under .agents/eval/runs,\n" +
+			"reported as separate groups. A damaged or half-written eval run is reported\n" +
+			"and skipped without stopping the others.\n\n" +
+			"--iter-log-dir narrows the run to one folder — the way to score a log outside\n" +
+			"the project — and restores the single-log output and JSON shape exactly.",
 		Example: "  da score run\n" +
-			"  da score run --iter-log-dir .agents/active/iteration-log\n" +
+			"  da score run --iter-log-dir /elsewhere/iteration-log\n" +
 			"  da score run --transcript-dir ~/.claude/projects --transcript-dir ~/.codex/sessions",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runScoreRun(cmd.OutOrStdout(), opts)
@@ -117,26 +135,31 @@ func newScoreIterationCmd() *cobra.Command {
 		transcriptDirs []string
 	)
 	cmd := &cobra.Command{
-		Use:   "iteration <N>",
+		Use:   "iteration <N|run-id>",
 		Short: "Render a persisted per-iteration score (or recompute it via --recompute)",
-		Long: "Default behavior renders the persisted iter-N.score.yaml sidecar — fast, no\n" +
-			"git work, no transcript scan. Pass --recompute to score iteration N fresh\n" +
+		Long: "An integer addresses an iteration of the ACTIVE log. An eval run is addressed\n" +
+			"by its run ID alone (`da score iteration <run-id>`), never by a path — every\n" +
+			"eval run holds exactly iter-1, so a bare number must not silently pick one.\n\n" +
+			"Default behavior renders the persisted iter-N.score.yaml sidecar — fast, no\n" +
+			"git work, no transcript scan. Pass --recompute to score the iteration fresh\n" +
 			"from the canonical iter-N.yaml + git topology + transcripts, write the new\n" +
 			"sidecar, and render it. close-task uses --recompute for its default\n" +
 			"score-recompute=current flow so only the just-closed iteration's sidecar\n" +
 			"is rewritten — older sidecars are computed from immutable inputs and stay\n" +
-			"valid until a RubricVersion bump.",
+			"valid until a RubricVersion bump.\n\n" +
+			"With --iter-log-dir the argument must be an integer: an explicit folder is\n" +
+			"scored as a plain iteration log, exactly as before.",
+		Example: "  da score iteration 12\n" +
+			"  da score iteration 12 --recompute\n" +
+			"  da score iteration go-parse-config-20260612T101500Z-4f2a9c11",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			iter, err := strconv.Atoi(args[0])
-			if err != nil {
-				return fmt.Errorf("iteration must be an integer: %w", err)
-			}
-			dir := resolveIterLogDir(iterLogDir)
-			if recompute {
-				return runScoreIterationRecompute(cmd.OutOrStdout(), dir, repoDir, iter, transcriptDirs)
-			}
-			return runScoreIteration(cmd.OutOrStdout(), dir, iter)
+			return runScoreIterationTarget(cmd.OutOrStdout(), args[0], scoreIterationOpts{
+				iterLogDir:     iterLogDir,
+				recompute:      recompute,
+				repoDir:        repoDir,
+				transcriptDirs: transcriptDirs,
+			})
 		},
 	}
 	cmd.Flags().StringVar(&iterLogDir, iterLogDirFlagName, "", iterLogDirFlagHelp)
@@ -151,94 +174,378 @@ func newScoreSessionCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "session <session-id>",
 		Short: "Render a persisted per-session score",
+		Long: "Finds the session in whichever of the project's logs holds it: the active\n" +
+			"log first, then each eval run. --iter-log-dir narrows the search to one\n" +
+			"folder.",
 		Example: "  da score session 0384c739\n" +
 			"  da --json score session 0384c739",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runScoreSession(cmd.OutOrStdout(), resolveIterLogDir(iterLogDir), args[0])
+			if iterLogDir != "" {
+				return runScoreSession(cmd.OutOrStdout(), iterLogDir, args[0])
+			}
+			return runScoreSessionInProject(cmd.OutOrStdout(), projectRootDir(), args[0])
 		},
 	}
 	cmd.Flags().StringVar(&iterLogDir, iterLogDirFlagName, "", iterLogDirFlagHelp)
 	return cmd
 }
 
+// resolveIterLogDir resolves the single log dir a subcommand works on: the
+// explicit --iter-log-dir when given, otherwise the project's active log.
 func resolveIterLogDir(explicit string) string {
 	if explicit != "" {
 		return explicit
 	}
-	return defaultIterLogDir
+	return activeIterLogDir(projectRootDir())
 }
 
-// runScoreRun loads the iteration log, runs every extractor + the scorer, and
-// (unless --no-write) persists per-iteration + per-session sidecars. The
-// summary printed to out is intentionally compact — `da score iteration` is
-// the drill-down for the full breakdown.
-func runScoreRun(out io.Writer, opts scoreRunOpts) error {
-	iterLogDir := resolveIterLogDir(opts.iterLogDir)
-	repoDir := opts.repoDir
-	if repoDir == "" {
-		// os.Getwd is effectively infallible on a working process — the
-		// canonical guidance is to let downstream surface a more useful
-		// error if the result is somehow empty (BuildSignalSets reports
-		// non-git, etc.). Treating the unreachable error branch as
-		// untestable noise was bloating the allowlist.
-		cwd, _ := os.Getwd()
-		repoDir = cwd
-	}
+// scoreIterationOpts carries `da score iteration`'s flags to its handler.
+type scoreIterationOpts struct {
+	iterLogDir     string
+	recompute      bool
+	repoDir        string
+	transcriptDirs []string
+}
 
-	rubric := scoring.DefaultRubric()
-	records, err := scoring.LoadIterationLog(iterLogDir)
+// runScoreIterationTarget resolves what `da score iteration <arg>` addresses
+// and dispatches to the render-or-recompute handler.
+//
+// An integer always means the active log (or the explicit --iter-log-dir
+// folder). Anything else is an eval RUN ID: it is validated as a plain
+// directory name inside .agents/eval/runs and resolved to that run's
+// iteration-log — a path is never accepted as the argument.
+func runScoreIterationTarget(out io.Writer, arg string, opts scoreIterationOpts) error {
+	if opts.iterLogDir != "" {
+		iter, err := strconv.Atoi(arg)
+		if err != nil {
+			return fmt.Errorf("iteration must be an integer when --%s is set: %w", iterLogDirFlagName, err)
+		}
+		return scoreIterationIn(out, opts.iterLogDir, iter, opts)
+	}
+	root := projectRootDir()
+	if iter, err := strconv.Atoi(arg); err == nil {
+		return scoreIterationIn(out, activeIterLogDir(root), iter, opts)
+	}
+	runDir, err := resolveEvalRunDir(root, arg)
 	if err != nil {
-		return fmt.Errorf("score run: load iteration log: %w", err)
+		return err
 	}
-	if len(records) == 0 {
-		fmt.Fprintf(out, "score: no iterations found in %s\n", iterLogDir)
-		return nil
+	if opts.recompute {
+		return runScoreEvalRunRecompute(out, runDir)
 	}
+	return runScoreIteration(out, scoringbridge.IterationLogDir(runDir), scoringbridge.EvalIteration)
+}
 
-	sets, err := scoring.BuildSignalSets(iterLogDir, repoDir, opts.transcriptDirs...)
+// scoreIterationIn renders or recomputes iteration n of a named iteration
+// log. A recompute of one of this project's eval-run folders goes through
+// the eval bridge — see scoreLogGroup — so naming the folder instead of the
+// run ID cannot rewrite the sidecar with a different score.
+func scoreIterationIn(out io.Writer, iterLogDir string, n int, opts scoreIterationOpts) error {
+	if !opts.recompute {
+		return runScoreIteration(out, iterLogDir, n)
+	}
+	if runID, ok := evalRunIDForLogDir(projectRootDir(), iterLogDir); ok {
+		if n != scoringbridge.EvalIteration {
+			return fmt.Errorf("eval run %s has only iteration %d", runID, scoringbridge.EvalIteration)
+		}
+		return runScoreEvalRunRecompute(out, filepath.Dir(iterLogDir))
+	}
+	return runScoreIterationRecompute(out, iterLogDir, opts.repoDir, n, opts.transcriptDirs)
+}
+
+// runScoreEvalRunRecompute re-scores an eval run through the eval bridge and
+// rewrites its iter-1.score.yaml. The generic recompute path is deliberately
+// NOT used here — see scoreEvalGroup.
+func runScoreEvalRunRecompute(out io.Writer, runDir string) error {
+	res, err := scoringbridge.RescoreRun(runDir)
 	if err != nil {
-		return fmt.Errorf("score run: build signals: %w", err)
+		return fmt.Errorf("score iteration: %w", err)
 	}
-	scores := rubric.ScoreAll(sets)
-	sessions := scoring.AggregateSessions(rubric, records, scores)
-
+	path, err := scoring.WriteIterationScoreWithRecord(res.IterLogDir, res.Score, res.Record)
+	if err != nil {
+		return fmt.Errorf("score iteration: persist sidecar: %w", err)
+	}
+	ps := scoring.BuildPersistedScore(res.Score, res.Record)
 	if Flags.JSON {
-		return emitScoreRunJSON(out, rubric, records, scores, sessions)
+		return emitIterationScoreJSON(out, ps, res.IterLogDir)
 	}
-
-	if !opts.noWrite {
-		for i, s := range scores {
-			if _, err := scoring.WriteIterationScoreWithRecord(iterLogDir, s, records[i]); err != nil {
-				return fmt.Errorf("score run: persist iter-%d: %w", s.Iteration, err)
-			}
-		}
-		if _, err := scoring.WriteSessionScores(iterLogDir, sessions); err != nil {
-			return fmt.Errorf("score run: persist sessions: %w", err)
-		}
-	}
-
-	renderRunSummary(out, rubric, records, scores, sessions, !opts.noWrite, iterLogDir)
+	renderIterationScoreWithHooks(out, ps, path, res.IterLogDir)
 	return nil
 }
 
+// runScoreRun scores every iteration log in scope and (unless --no-write)
+// persists per-iteration + per-session sidecars.
+//
+// With --iter-log-dir the scope is that one folder — the released
+// single-log contract, output and JSON unchanged. Without it the scope is
+// every log the PROJECT owns: the active orchestration log plus one group
+// per eval run under .agents/eval/runs. The groups are scored, persisted and
+// reported separately; an eval iteration never enters the active log's
+// scores, sessions or sidecars (R4 spec invariant D4.6).
+func runScoreRun(out io.Writer, opts scoreRunOpts) error {
+	if opts.iterLogDir != "" {
+		return runScoreSingleLog(out, opts, opts.iterLogDir)
+	}
+	root := projectRootDir()
+	evals := discoverEvalRunLogs(root)
+	if len(evals) == 0 {
+		return runScoreSingleLog(out, opts, activeIterLogDir(root))
+	}
+	return runScoreProjectLogs(out, opts, activeIterLogDir(root), evals)
+}
+
+// runScoreSingleLog is the released one-folder path: score, persist, render,
+// with the one-log output and JSON shape unchanged. It is what
+// --iter-log-dir selects, and also what a project with no eval runs gets, so
+// the common case renders exactly as before.
+func runScoreSingleLog(out io.Writer, opts scoreRunOpts, iterLogDir string) error {
+	group := scoreLogGroup(opts, iterLogDir)
+	if group.err != nil {
+		return fmt.Errorf("score run: %w", group.err)
+	}
+	if len(group.records) == 0 {
+		fmt.Fprintf(out, "score: no iterations found in %s\n", iterLogDir)
+		return nil
+	}
+	if Flags.JSON {
+		return emitScoreRunJSON(out, scoring.DefaultRubric(), group.records, group.scores, group.sessions)
+	}
+	if !opts.noWrite {
+		if err := persistScoredLog(group); err != nil {
+			return fmt.Errorf("score run: %w", err)
+		}
+	}
+	renderRunSummary(out, scoring.DefaultRubric(), group.records, group.scores, group.sessions,
+		!opts.noWrite, iterLogDir)
+	return nil
+}
+
+// scoreLogGroup scores ONE named iteration-log folder. A folder that is one
+// of this project's eval runs is scored through the eval bridge however it
+// was addressed — the same folder must not score differently depending on
+// whether it was reached by run ID or by --iter-log-dir.
+func scoreLogGroup(opts scoreRunOpts, iterLogDir string) scoredLog {
+	if runID, ok := evalRunIDForLogDir(projectRootDir(), iterLogDir); ok {
+		return scoreEvalGroup(evalRunLog{runID: runID, dir: iterLogDir})
+	}
+	return scoreActiveGroup(opts, iterLogDir)
+}
+
+// scoredLog is one scored iteration-log group. runID is empty for the active
+// log. err is set when the folder could not be scored at all — a damaged or
+// half-written eval run — which is reported per group and never aborts the
+// sweep over the other groups.
+type scoredLog struct {
+	runID      string
+	iterLogDir string
+	records    []scoring.IterationRecord
+	scores     []scoring.Score
+	sessions   []scoring.SessionScore
+	err        error
+}
+
+// runScoreProjectLogs scores the active log and every eval run as separate
+// groups, then renders (or emits) them together.
+func runScoreProjectLogs(out io.Writer, opts scoreRunOpts, activeDir string, evals []evalRunLog) error {
+	active := scoreActiveGroup(opts, activeDir)
+	groups := make([]scoredLog, 0, len(evals))
+	for _, run := range evals {
+		groups = append(groups, scoreEvalGroup(run))
+	}
+	if !opts.noWrite {
+		persistScoredLogs(append([]scoredLog{active}, groups...))
+	}
+	if Flags.JSON {
+		return emitProjectScoreJSON(out, active, groups)
+	}
+	renderProjectSummary(out, active, groups, !opts.noWrite)
+	return nil
+}
+
+// scoreActiveGroup scores the active orchestration log through the generic
+// pipeline (git topology + transcript backfill), the same way the single-log
+// path does.
+func scoreActiveGroup(opts scoreRunOpts, iterLogDir string) scoredLog {
+	group := scoredLog{iterLogDir: iterLogDir}
+	rubric := scoring.DefaultRubric()
+	records, err := scoring.LoadIterationLog(iterLogDir)
+	if err != nil {
+		group.err = fmt.Errorf("load iteration log: %w", err)
+		return group
+	}
+	group.records = records
+	if len(records) == 0 {
+		return group
+	}
+	sets, err := scoring.BuildSignalSets(iterLogDir, scoreRepoDir(opts.repoDir), opts.transcriptDirs...)
+	if err != nil {
+		group.err = fmt.Errorf("build signals: %w", err)
+		return group
+	}
+	group.scores = rubric.ScoreAll(sets)
+	group.sessions = scoring.AggregateSessions(rubric, records, group.scores)
+	return group
+}
+
+// scoreEvalGroup re-scores one eval run THROUGH THE EVAL BRIDGE
+// (scoringbridge.RescoreRun), not through the generic pipeline: the bridge
+// supplies the eval substitutions — absent-by-construction git topology, the
+// run dir as artifact root, native token telemetry — so a re-score equals the
+// run's original score under an unchanged rubric. Running the generic path
+// here would report a `landed` sub-score for the base commit the run was
+// provisioned at and silently degrade the stored score.
+func scoreEvalGroup(run evalRunLog) scoredLog {
+	group := scoredLog{runID: run.runID, iterLogDir: run.dir}
+	res, err := scoringbridge.RescoreRun(filepath.Dir(run.dir))
+	if err != nil {
+		group.err = err
+		return group
+	}
+	group.records = []scoring.IterationRecord{res.Record}
+	group.scores = []scoring.Score{res.Score}
+	group.sessions = scoring.AggregateSessions(scoring.DefaultRubric(), group.records, group.scores)
+	return group
+}
+
+// persistScoredLogs writes each group's sidecars into ITS OWN log dir. A
+// group that failed to score has nothing to persist, and a persistence
+// failure is recorded on the group rather than aborting the sweep — one
+// unwritable eval run must not cost the others their scores.
+func persistScoredLogs(groups []scoredLog) {
+	for i := range groups {
+		if groups[i].err != nil || len(groups[i].scores) == 0 {
+			continue
+		}
+		groups[i].err = persistScoredLog(groups[i])
+	}
+}
+
+// persistScoredLog writes one group's iteration and session sidecars.
+func persistScoredLog(group scoredLog) error {
+	for i, s := range group.scores {
+		if _, err := scoring.WriteIterationScoreWithRecord(group.iterLogDir, s, group.records[i]); err != nil {
+			return fmt.Errorf("persist iter-%d: %w", s.Iteration, err)
+		}
+	}
+	if _, err := scoring.WriteSessionScores(group.iterLogDir, group.sessions); err != nil {
+		return fmt.Errorf("persist sessions: %w", err)
+	}
+	return nil
+}
+
+// scoreRepoDir resolves the repository root used for git topology: the
+// explicit --repo-dir, else the working directory.
+//
+// os.Getwd is effectively infallible on a working process — the canonical
+// guidance is to let downstream surface a more useful error if the result is
+// somehow empty (BuildSignalSets reports non-git, etc.). Treating the
+// unreachable error branch as untestable noise was bloating the allowlist.
+func scoreRepoDir(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	cwd, _ := os.Getwd()
+	return cwd
+}
+
+// scoreRunJSON is the `da score run` JSON envelope. The top-level
+// rubric_version / iterations / sessions keys are the released shape and
+// always describe ONE log: the --iter-log-dir folder, or the project's active
+// log. Eval runs are carried in their own `eval_runs` array — separate
+// groups, never folded into the top-level totals (R4 invariant D4.6) — and
+// the key is omitted entirely when the project has none, so a single-log
+// payload is byte-for-byte what existing callers already parse.
+type scoreRunJSON struct {
+	RubricVersion string                   `json:"rubric_version"`
+	Iterations    []scoring.PersistedScore `json:"iterations"`
+	Sessions      []scoring.SessionScore   `json:"sessions"`
+	EvalRuns      []evalRunScoreJSON       `json:"eval_runs,omitempty"`
+}
+
+// evalRunScoreJSON is one eval run's group inside [scoreRunJSON]. A run that
+// could not be scored carries `error` and no scores — a damaged run is
+// reported, not silently dropped.
+type evalRunScoreJSON struct {
+	RunID      string                   `json:"run_id"`
+	IterLogDir string                   `json:"iter_log_dir"`
+	Iterations []scoring.PersistedScore `json:"iterations,omitempty"`
+	Sessions   []scoring.SessionScore   `json:"sessions,omitempty"`
+	Error      string                   `json:"error,omitempty"`
+}
+
 func emitScoreRunJSON(out io.Writer, rubric scoring.Rubric, records []scoring.IterationRecord, scores []scoring.Score, sessions []scoring.SessionScore) error {
-	perIter := make([]scoring.PersistedScore, len(scores))
-	for i, s := range scores {
-		perIter[i] = scoring.BuildPersistedScore(s, records[i])
-	}
-	payload := struct {
-		RubricVersion string                   `json:"rubric_version"`
-		Iterations    []scoring.PersistedScore `json:"iterations"`
-		Sessions      []scoring.SessionScore   `json:"sessions"`
-	}{
+	return encodeJSON(out, scoreRunJSON{
 		RubricVersion: rubric.Version,
-		Iterations:    perIter,
+		Iterations:    persistedScores(records, scores),
 		Sessions:      sessions,
+	})
+}
+
+// emitProjectScoreJSON renders the grouped payload: the active log at the
+// released top-level keys, every eval run under `eval_runs`.
+func emitProjectScoreJSON(out io.Writer, active scoredLog, evals []scoredLog) error {
+	payload := scoreRunJSON{
+		RubricVersion: scoring.RubricVersion,
+		Iterations:    persistedScores(active.records, active.scores),
+		Sessions:      active.sessions,
+		EvalRuns:      make([]evalRunScoreJSON, 0, len(evals)),
 	}
+	for _, group := range evals {
+		entry := evalRunScoreJSON{
+			RunID:      group.runID,
+			IterLogDir: group.iterLogDir,
+			Iterations: persistedScores(group.records, group.scores),
+			Sessions:   group.sessions,
+		}
+		if group.err != nil {
+			entry.Error = group.err.Error()
+		}
+		payload.EvalRuns = append(payload.EvalRuns, entry)
+	}
+	return encodeJSON(out, payload)
+}
+
+// persistedScores projects a group's scores to their persisted shape, paired
+// with the records they were computed from.
+func persistedScores(records []scoring.IterationRecord, scores []scoring.Score) []scoring.PersistedScore {
+	out := make([]scoring.PersistedScore, len(scores))
+	for i, s := range scores {
+		out[i] = scoring.BuildPersistedScore(s, records[i])
+	}
+	return out
+}
+
+// encodeJSON writes v as the indented JSON every score subcommand emits.
+func encodeJSON(out io.Writer, v any) error {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
-	return enc.Encode(payload)
+	return enc.Encode(v)
+}
+
+// renderProjectSummary prints the active log's summary followed by one block
+// per eval run, each with its own header so the two spaces stay visibly
+// separate in the report.
+func renderProjectSummary(out io.Writer, active scoredLog, evals []scoredLog, wrote bool) {
+	renderGroup(out, active, wrote)
+	for _, group := range evals {
+		fmt.Fprintf(out, "\n--- eval run %s ---\n", group.runID)
+		renderGroup(out, group, wrote)
+	}
+}
+
+// renderGroup prints one group: its failure, its empty-log notice, or its
+// summary table.
+func renderGroup(out io.Writer, group scoredLog, wrote bool) {
+	switch {
+	case group.err != nil:
+		fmt.Fprintf(out, "score: %s: %v\n", group.iterLogDir, group.err)
+	case len(group.records) == 0:
+		fmt.Fprintf(out, "score: no iterations found in %s\n", group.iterLogDir)
+	default:
+		renderRunSummary(out, scoring.DefaultRubric(), group.records, group.scores,
+			group.sessions, wrote, group.iterLogDir)
+	}
 }
 
 func renderRunSummary(out io.Writer, rubric scoring.Rubric, records []scoring.IterationRecord, scores []scoring.Score, sessions []scoring.SessionScore, wrote bool, iterLogDir string) {
@@ -280,13 +587,7 @@ func renderRunSummary(out io.Writer, rubric scoring.Rubric, records []scoring.It
 // repoDir defaults to the cwd when empty (matching runScoreRun's contract)
 // so headless invocations from the repo root do not need to set the flag.
 func runScoreIterationRecompute(out io.Writer, iterLogDir, repoDir string, iter int, transcriptDirs []string) error {
-	if repoDir == "" {
-		// See runScoreRun above for why we treat Getwd as infallible
-		// rather than guarding an unreachable error branch.
-		cwd, _ := os.Getwd()
-		repoDir = cwd
-	}
-	score, rec, err := scoring.ScoreIteration(iterLogDir, repoDir, iter, transcriptDirs...)
+	score, rec, err := scoring.ScoreIteration(iterLogDir, scoreRepoDir(repoDir), iter, transcriptDirs...)
 	if err != nil {
 		return fmt.Errorf("score iteration: %w", err)
 	}
@@ -345,13 +646,7 @@ func emitIterationScoreJSON(out io.Writer, ps scoring.PersistedScore, iterLogDir
 	if hookRowPresent(ps) && iterLogDir != "" {
 		payload.HookOutcomeSources = loadHookOutcomeSources(iterLogDir, ps.Iteration)
 	}
-	enc := json.NewEncoder(out)
-	enc.SetIndent("", "  ")
-	return enc.Encode(payload)
-}
-
-func renderIterationScore(out io.Writer, ps scoring.PersistedScore, source string) {
-	renderIterationScoreWithHooks(out, ps, source, "")
+	return encodeJSON(out, payload)
 }
 
 // renderIterationScoreWithHooks is the iteration renderer with an explicit
@@ -491,12 +786,69 @@ func runScoreSession(out io.Writer, iterLogDir, sessionID string) error {
 		return fmt.Errorf("parse %s: %w", path, err)
 	}
 	if Flags.JSON {
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
-		return enc.Encode(ss)
+		return encodeJSON(out, ss)
 	}
 	renderSessionScore(out, ss, path)
 	return nil
+}
+
+// runScoreSessionInProject renders a session score from whichever of the
+// project's logs holds it, searching the active log first and then each eval
+// run. Precedence is deliberate and fixed: a session id that exists in both
+// spaces resolves to the REAL work, and the rendered "Source:" line names the
+// log it came from. The remaining matches are listed under the render so a
+// duplicate id is visible rather than silently shadowed.
+func runScoreSessionInProject(out io.Writer, root, sessionID string) error {
+	dirs := []string{activeIterLogDir(root)}
+	labels := map[string]string{}
+	for _, run := range discoverEvalRunLogs(root) {
+		dirs = append(dirs, run.dir)
+		labels[run.dir] = "eval run " + run.runID
+	}
+	matches, err := sessionSidecarMatches(dirs, sessionID)
+	if err != nil {
+		return err
+	}
+	if len(matches) == 0 {
+		return fmt.Errorf("no session sidecar for %s in %s or %d eval run(s) — run `da score run` first",
+			sessionID, dirs[0], len(dirs)-1)
+	}
+	if err := runScoreSession(out, matches[0], sessionID); err != nil {
+		return err
+	}
+	renderOtherSessionLogs(out, matches[1:], labels)
+	return nil
+}
+
+// sessionSidecarMatches returns, in search order, the log dirs that hold a
+// session-<id>.score.yaml. An unaddressable session id (the empty one) is an
+// error from scoring.SessionScorePath, surfaced unchanged so the single-log
+// and project-wide paths report it identically.
+func sessionSidecarMatches(dirs []string, sessionID string) ([]string, error) {
+	matches := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		path, err := scoring.SessionScorePath(dir, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if _, statErr := os.Stat(path); statErr == nil {
+			matches = append(matches, dir)
+		}
+	}
+	return matches, nil
+}
+
+// renderOtherSessionLogs names the additional logs that carry the same
+// session id. JSON output stays the bare SessionScore the released shape
+// promises, so the note is text-mode only.
+func renderOtherSessionLogs(out io.Writer, others []string, labels map[string]string) {
+	if len(others) == 0 || Flags.JSON {
+		return
+	}
+	fmt.Fprintln(out, "\nAlso present in:")
+	for _, dir := range others {
+		fmt.Fprintf(out, "  %s (%s)\n", labels[dir], dir)
+	}
 }
 
 func renderSessionScore(out io.Writer, ss scoring.SessionScore, source string) {

@@ -250,7 +250,7 @@ func TestNewScoreCmdWiresSubcommands(t *testing.T) {
 	if root.Use != "score" {
 		t.Errorf("Use = %q, want %q", root.Use, "score")
 	}
-	want := map[string]bool{"run": false, "iteration <N>": false, "session <session-id>": false}
+	want := map[string]bool{"run": false, "iteration <N|run-id>": false, "session <session-id>": false}
 	for _, sub := range root.Commands() {
 		if _, ok := want[sub.Use]; ok {
 			want[sub.Use] = true
@@ -298,20 +298,38 @@ func TestScoreIterationSubcommandExecute(t *testing.T) {
 	}
 }
 
-// A non-integer argument to the iteration subcommand surfaces a clear error
-// from the RunE closure's strconv path.
+// A non-integer argument with an explicit --iter-log-dir keeps the released
+// meaning of the argument: an iteration number.
 func TestScoreIterationSubcommandRejectsNonInt(t *testing.T) {
 	cmd := newScoreIterationCmd()
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
 	cmd.SetErr(&buf)
-	cmd.SetArgs([]string{"not-a-number"})
+	cmd.SetArgs([]string{"--iter-log-dir", t.TempDir(), "not-a-number"})
 	err := cmd.Execute()
 	if err == nil {
 		t.Fatal("expected parse error, got nil")
 	}
 	if !strings.Contains(err.Error(), "integer") {
 		t.Errorf("error should mention integer parsing: %v", err)
+	}
+}
+
+// Without --iter-log-dir a non-integer argument is an eval run ID, resolved
+// against the project the command was invoked in.
+func TestScoreIterationSubcommandResolvesRunID(t *testing.T) {
+	t.Chdir(scoreTempRoot(t))
+	cmd := newScoreIterationCmd()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs([]string{"run-that-does-not-exist"})
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected an unknown-run error, got nil")
+	}
+	if !strings.Contains(err.Error(), "eval run \"run-that-does-not-exist\"") {
+		t.Errorf("error should name the run id: %v", err)
 	}
 }
 
