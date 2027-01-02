@@ -123,3 +123,5 @@ tracked in `seam-interface-di-migration` (one reviewable unit each).
 
 Related: lesson `prefer-interface-di-over-funcvar-seams`; lesson
 `match-ci-test-flags-locally`.
+
+<!-- CI probe: proves the docs-only lane of the path gate. Deleted with this branch. -->
