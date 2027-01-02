@@ -21,20 +21,20 @@
   "dependencies": {
     "@astrojs/markdown-satteri": "^0.3.8",
     "@astrojs/starlight": "^0.41.9",
-    "@mermaid-js/layout-elk": "^0.2.3",
-    "astro": "^7.2.8",
+    "@mermaid-js/layout-elk": "^1.0.0",
+    "astro": "^7.4.7",
     "astro-mermaid": "^2.1.0",
     "cytoscape": "^3.34.2",
-    "mermaid": "^11.17.2",
+    "mermaid": "^12.4.1",
     "satteri": "^0.10.5",
-    "sharp": "^0.35.4"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.10",
     "@axe-core/playwright": "^4.13.0",
     "@playwright/test": "^1.62.1",
-    "miniflare": "^4.20260730.0",
-    "serve": "^14.2.4",
+    "miniflare": "^5.20261217.1",
+    "serve": "^14.2.8",
     "typescript": "^7.0.2"
   }
 }
