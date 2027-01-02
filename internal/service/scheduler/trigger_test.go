@@ -183,6 +183,38 @@ func TestFSNotifyTriggerCoalescesBurst(t *testing.T) {
 	}
 }
 
+// FireOnStart produces one tick with no filesystem event at all, and events
+// landing inside that first window join it instead of adding a second tick.
+func TestFSNotifyTriggerFireOnStart(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		events int
+	}{{"no events", 0}, {"early burst", 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			fw := newFakeWatcher()
+			for range tc.events {
+				fw.events <- fsnotify.Event{Name: "/d/a", Op: fsnotify.Create}
+			}
+			withFakeWatcher(t, fw)
+			tr := &FSNotifyTrigger{Paths: []string{"/d"}, Debounce: 20 * time.Millisecond, FireOnStart: true}
+			ch, err := tr.Start(t.Context())
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			select {
+			case <-ch:
+			case <-time.After(time.Second):
+				t.Fatal("no tick after start")
+			}
+			select {
+			case <-ch:
+				t.Fatal("start produced more than one tick")
+			case <-time.After(60 * time.Millisecond):
+			}
+		})
+	}
+}
+
 func TestFSNotifyTriggerSeparateBurstsFireSeparately(t *testing.T) {
 	fw := newFakeWatcher()
 	withFakeWatcher(t, fw)
