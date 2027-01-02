@@ -289,7 +289,16 @@ jobs:
           .venv/bin/python -m pip install --quiet code-review-graph
           .venv/bin/code-review-graph --help >/dev/null
 
+      # gofmt, vet and the three guard tools below run on Windows only in
+      # this job. Their Linux halves moved to the `static-analysis` job so
+      # they overlap the matrix instead of sitting in front of the Go suite:
+      # `go vet ./...` alone cost ~60s there, and it is a second full
+      # compile of the tree that the race-instrumented test build cannot
+      # reuse. Keeping the Windows copies here is not redundancy — a Linux
+      # run never type-checks the *_windows.go files, so dropping them would
+      # stop checking that half of the tree.
       - name: Check gofmt
+        if: runner.os == 'Windows'
         run: |
           unformatted=$(gofmt -l ./cmd ./commands ./internal)
           if [ -n "$unformatted" ]; then
@@ -299,6 +308,7 @@ jobs:
           fi
 
       - name: Go vet
+        if: runner.os == 'Windows'
         run: go vet ./...
 
       # Locks cross-leaf isolation between the four commands/internal/*
@@ -311,6 +321,7 @@ jobs:
       # tools/importguard/main.go for the exact policy and main_test.go
       # for the unit table that pins the decision matrix.
       - name: Import boundary guard (commands/internal/* cross-leaf)
+        if: runner.os == 'Windows'
         run: go run ./tools/importguard ./...
 
       # Mechanically enforces the leverage-cross-platform-fs-helpers lesson:
@@ -323,6 +334,7 @@ jobs:
       # fails the build. Runs before the coverage gate so the regression can't
       # ride a green test suite into master.
       - name: FS-helpers guard (raw os.* fs-mutators outside fsops)
+        if: runner.os == 'Windows'
         run: go run ./tools/fsguard ./...
 
       # Mechanically enforces the process-execution policy: every os/exec +
@@ -338,6 +350,7 @@ jobs:
       # master. See tools/execguard/main.go for the policy and main_test.go for
       # the decision table.
       - name: Exec guard (os/exec + execabs spawn policy; git is never approvable)
+        if: runner.os == 'Windows'
         run: go run ./tools/execguard ./...
 
       # Collect the Postgres readiness wait deferred by "Start Postgres
@@ -601,6 +614,49 @@ jobs:
         run: |
           rm -rf "${HOME}/.agents"
           rm -rf "${SMOKE_HOME}"
+
+  # The Linux half of gofmt / go vet / the three guard tools. These are pure
+  # static checks over the source tree: they need a toolchain and nothing
+  # else — no database, no built binary, no smoke fixtures — so running them
+  # beside the matrix instead of in front of it takes them off the critical
+  # path entirely. The Windows halves stay in the `test` job because a Linux
+  # toolchain never type-checks *_windows.go.
+  static-analysis:
+    name: Static analysis (Linux)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+
+      - name: Check gofmt
+        run: |
+          unformatted=$(gofmt -l ./cmd ./commands ./internal)
+          if [ -n "$unformatted" ]; then
+            echo "The following files need gofmt formatting:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Go vet
+        run: go vet ./...
+
+      # Same policies, same tools, same ./... scope as the Windows halves in
+      # the `test` job; see the comments there for what each one enforces.
+      - name: Import boundary guard (commands/internal/* cross-leaf)
+        run: go run ./tools/importguard ./...
+
+      - name: FS-helpers guard (raw os.* fs-mutators outside fsops)
+        run: go run ./tools/fsguard ./...
+
+      - name: Exec guard (os/exec + execabs spawn policy; git is never approvable)
+        run: go run ./tools/execguard ./...
 
   # Release packaging validation used to live inside the ubuntu leg of the
   # `test` matrix, where `goreleaser release --snapshot` was the single most
