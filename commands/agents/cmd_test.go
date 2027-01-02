@@ -17,7 +17,7 @@ func noOpHints() Deps {
 		MaximumNArgsWithHints: func(n int, hints ...string) cobra.PositionalArgs {
 			return accept
 		},
-		RangeArgsWithHints: func(min, max int, hints ...string) cobra.PositionalArgs {
+		RangeArgsWithHints: func(minArgs, maxArgs int, hints ...string) cobra.PositionalArgs {
 			return accept
 		},
 		ExactArgsWithHints: func(n int, hints ...string) cobra.PositionalArgs {

@@ -124,7 +124,7 @@ func floatStr(v float64) string {
 
 // iterBody builds a minimal v2 iteration-log entry whose summary/verifiers carry
 // the supplied citation text.
-func iterBody(n int, summary string, verifierType string) string {
+func iterBody(n int, summary, verifierType string) string {
 	return "schema_version: 2\n" +
 		"iteration: " + itoaTest(n) + "\n" +
 		"date: \"2026-06-04\"\n" +

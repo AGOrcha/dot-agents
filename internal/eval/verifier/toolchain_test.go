@@ -158,7 +158,7 @@ func TestVerify_ResolvedBinaryFlows(t *testing.T) {
 	b := NewBase(eval.LanguagePython)
 	b.lookPath = lookPathFrom(t, "python3") // only python3, not python
 	var gotHeads []string
-	b.runCmd = func(_ context.Context, _ string, _ []string, cmd []string) (string, string, int, time.Duration, error) {
+	b.runCmd = func(_ context.Context, _ string, _, cmd []string) (string, string, int, time.Duration, error) {
 		gotHeads = append(gotHeads, cmd[0])
 		return "", "", 0, time.Millisecond, nil
 	}

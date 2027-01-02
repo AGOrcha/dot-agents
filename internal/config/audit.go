@@ -265,12 +265,12 @@ func summarizeValue(v any) string {
 	}
 }
 
-// truncate caps s at max runes, appending an ellipsis marker when it was cut.
-func truncate(s string, max int) string {
-	if len(s) <= max {
+// truncate caps s at limit runes, appending an ellipsis marker when it was cut.
+func truncate(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
-	return s[:max] + "…"
+	return s[:limit] + "…"
 }
 
 // --- H12 central error redaction --------------------------------------------

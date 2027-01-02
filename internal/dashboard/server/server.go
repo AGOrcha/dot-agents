@@ -294,17 +294,25 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	s.logger.Info("dashboard server listening", "addr", s.Addr())
 
+	// drain tears the server down under a bounded context derived from ctx with
+	// cancellation stripped: cleanup is neither cut short by the very
+	// cancellation that triggered it nor able to block forever. The context is
+	// built at teardown time so the timeout covers the drain, not the wait.
+	drain := func() error {
+		drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultShutdownTimeout)
+		defer cancel()
+		return s.Stop(drainCtx)
+	}
+
 	select {
 	case <-ctx.Done():
 	case err := <-s.serveErr:
 		if err != nil {
 			// Serve died on its own; clean up the rest and report it.
-			_ = s.Stop(context.Background())
+			_ = drain()
 			return err
 		}
 	}
 
-	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultShutdownTimeout)
-	defer cancel()
-	return s.Stop(drainCtx)
+	return drain()
 }

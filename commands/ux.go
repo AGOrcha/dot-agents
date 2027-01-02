@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/AGOrcha/dot-agents/commands/internal/cmdutil"
 	"github.com/AGOrcha/dot-agents/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -51,6 +52,13 @@ func ErrorWithHints(message string, hints ...string) error {
 
 func UsageError(message string, hints ...string) error {
 	return &CLIError{Message: strings.TrimSpace(message), Hints: compactHints(hints), ShowUsage: true}
+}
+
+// Closed-set flag failures are usage mistakes, so route cmdutil's enum
+// validation through the same CLIError path every other usage error takes.
+// cmdutil cannot import this package (it is imported by it), hence the seam.
+func init() {
+	cmdutil.NewUsageError = UsageError
 }
 
 func ConfigureRootCommandUX(root *cobra.Command) {
@@ -138,13 +146,13 @@ func MaximumNArgsWithHints(n int, hints ...string) cobra.PositionalArgs {
 	}
 }
 
-func RangeArgsWithHints(min, max int, hints ...string) cobra.PositionalArgs {
+func RangeArgsWithHints(minArgs, maxArgs int, hints ...string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
-		if len(args) >= min && len(args) <= max {
+		if len(args) >= minArgs && len(args) <= maxArgs {
 			return nil
 		}
 		return UsageError(
-			fmt.Sprintf("%s expects between %d and %d arguments, got %d", cmd.CommandPath(), min, max, len(args)),
+			fmt.Sprintf("%s expects between %d and %d arguments, got %d", cmd.CommandPath(), minArgs, maxArgs, len(args)),
 			append([]string{
 				fmt.Sprintf(uxUsageHintFmt, cmd.UseLine()),
 				helpHintForCommand(cmd),

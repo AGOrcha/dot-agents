@@ -97,7 +97,7 @@ func TestRequestContextHonorsParentCancel(t *testing.T) {
 // maxNodes + a leftover frontier.
 func TestBFSHardCapNeverOvershoots(t *testing.T) {
 	const fanout = 500
-	const cap = 10
+	const maxNodes = 10
 
 	seeds := map[string]bool{"center": true}
 	fwd := map[string][]string{}
@@ -108,12 +108,12 @@ func TestBFSHardCapNeverOvershoots(t *testing.T) {
 		rev[leaf] = append(rev[leaf], "center")
 	}
 
-	impacted := bfsImpacted(seeds, fwd, rev, 4, cap)
-	if len(impacted) > cap {
-		t.Fatalf("hard cap overshot: got %d impacted, cap was %d", len(impacted), cap)
+	impacted := bfsImpacted(seeds, fwd, rev, 4, maxNodes)
+	if len(impacted) > maxNodes {
+		t.Fatalf("hard cap overshot: got %d impacted, cap was %d", len(impacted), maxNodes)
 	}
-	if len(impacted) != cap {
-		t.Fatalf("expected exactly %d impacted (cap reached), got %d", cap, len(impacted))
+	if len(impacted) != maxNodes {
+		t.Fatalf("expected exactly %d impacted (cap reached), got %d", maxNodes, len(impacted))
 	}
 }
 

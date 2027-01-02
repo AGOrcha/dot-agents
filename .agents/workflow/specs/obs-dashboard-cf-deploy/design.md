@@ -2,6 +2,7 @@
 
 **Spec ID:** `obs-dashboard-cf-deploy`
 **Status:** accepted contract for plan `obs-dashboard-cf-deploy`
+**Planned successor:** [multi-node-observability](../multi-node-observability/design.md) (draft) replaces D1, the D3 iteration key and version selection, and the D4 outbox. This contract applies until that ships.
 **Canonical root:** `.agents/workflow/specs/obs-dashboard-cf-deploy/`
 
 ## Problem
@@ -22,6 +23,8 @@ This spec promotes the Cloudflare deployment design from `.agents/proposals/agor
 ## Decisions
 
 ### D1 — Single tenant, client-side per-project routing
+
+> To be replaced by [multi-node-observability D5](../multi-node-observability/design.md#d5--one-deployment-serves-all-of-an-orgs-projects-maintainer-confirmed): one deployment per org, with a project registry.
 
 `obs.agorcha.dev` is the reference instance for **only** `github.com/AGOrcha/dot-agents`. It is not a shared multi-project router. Its Worker has an immutable deployment variable `OBS_PROJECT_ID=github.com/AGOrcha/dot-agents`; every ingest item whose `project_id` differs is rejected as `foreign_project` before a DO lookup or D1 write. The value is the canonical `<lowercase-host>/<path-without-.git>` form produced by `internal/gitremote/gitremote.go`.
 
@@ -58,16 +61,17 @@ The shared `credstore.Loader.Resolve(id)` currently returns one string, and the 
 ```json
 {
   "kind": "cf-access-service-token",
+  "origin": "https://obs.agorcha.dev",
   "client_id": "<UUID>.access",
   "client_secret": "<secret>"
 }
 ```
 
-The `kind` value is exactly `cf-access-service-token`. The parser is strict (`additionalProperties: false`); both `client_id` and `client_secret` are required, non-empty strings. The pair is usable only after the whole object validates. A partial pair is a hard credential error and attaches no header. Login serializes the complete object, calls one `Store.Set(id, serializedObject)`, then one atomic `Store.Save()`; readers can therefore observe the old pair or the new pair, never half of either. Environment/CI resolution uses the same JSON string in `DA_CREDENTIAL_AGORCHA_OBS` or as the value for `agorcha-obs` in `DA_CREDENTIALS_FILE`.
+The `kind` value is exactly `cf-access-service-token`. The parser is strict (`additionalProperties: false`); `origin`, `client_id`, and `client_secret` are required, non-empty strings. `origin` is an `https:` origin with no path, set by login from the configured endpoint. The pair is usable only after the whole object validates. A partial pair is a hard credential error and attaches no header. Login serializes the complete object, calls one `Store.Set(id, serializedObject)`, then one atomic `Store.Save()`; readers can therefore observe the old pair or the new pair, never half of either. Environment/CI resolution uses the same JSON string in `DA_CREDENTIAL_AGORCHA_OBS` or as the value for `agorcha-obs` in `DA_CREDENTIALS_FILE`.
 
 `~/.config/da/credentials.json` is the encrypted, versioned credstore envelope, not a plaintext `{credentials:{...}}` document. It is written mode `0600` by same-directory temp-file plus rename. The resolved plaintext object above exists only after loader resolution. No secret is written to `.agentsrc.json`, AGENTS_HOME, an outbox file, or a log.
 
-For the reference provider, the client maps the resolved object to the two outbound headers `Cf-Access-Client-Id` and `Cf-Access-Client-Secret`. Those headers are sent only to the configured HTTPS origin. Cloudflare Access validates the pair and injects `Cf-Access-Jwt-Assertion`; the Worker never compares, stores, logs, or otherwise validates the raw pair.
+For the reference provider, the client maps the resolved object to the two outbound headers `Cf-Access-Client-Id` and `Cf-Access-Client-Secret`. Those headers are sent only when the configured endpoint's scheme, host, and port equal the credential's `origin`. The endpoint and the credential id both come from repository-committed config, so the stored `origin` is what stops another repository from naming the credential and receiving it. A credential without `origin` is refused, never bound on first use. Cloudflare Access validates the pair and injects `Cf-Access-Jwt-Assertion`; the Worker never compares, stores, logs, or otherwise validates the raw pair.
 
 #### Self-hosted providers through the same reference shape
 
@@ -75,7 +79,7 @@ The committed auth block remains `{ "kind": "credential-ref", "id": "..." }`. Th
 
 ```ts
 type ObservabilityCredential =
-  | { kind: "cf-access-service-token"; client_id: string; client_secret: string }
+  | { kind: "cf-access-service-token"; origin: string; client_id: string; client_secret: string }
   | { kind: "bearer"; token: string }
   | {
       kind: "oauth2-auth-code-pkce";
@@ -92,7 +96,7 @@ type ObservabilityCredential =
     };
 ```
 
-`bearer` and `oauth2-auth-code-pkce` attach `Authorization: Bearer <token>` over HTTPS; the OAuth provider owns refresh before attachment. `mtls` builds the HTTPS client's certificate/key pair and optional trust roots before connecting. Every variant is one JSON string under one credential id, so refresh/rotation replaces the whole credential atomically. Provider mismatch is a hard error; there is no fallback to another kind.
+`bearer` and `oauth2-auth-code-pkce` attach `Authorization: Bearer <token>` over HTTPS; the OAuth provider owns refresh before attachment. `mtls` builds the HTTPS client's certificate/key pair and optional trust roots before connecting. Every variant is one JSON string under one credential id, so refresh/rotation replaces the whole credential atomically. Provider mismatch is a hard error; there is no fallback to another kind. Any provider added later carries the same required `origin` binding.
 
 The external-agent-sources spec **does not define `credential-ref` or a resolved secret schema**. It defines only the provider names and roles (`oauth2-auth-code-pkce`, `mtls`, `bearer`, `credential-helper`, device code). `schemas/agentsrc.schema.json` also leaves `sources[].auth` opaque. This spec therefore owns the minimal reusable `credential-ref` shape and the observability resolved-credential union until external-agent-sources explicitly adopts them; the shared credstore remains the implementation owner of id resolution and storage.
 

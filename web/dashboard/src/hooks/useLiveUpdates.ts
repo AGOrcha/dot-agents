@@ -31,26 +31,26 @@ export function invalidateForEvent(
 
   switch (topic) {
     case 'iteration.scored':
-      queryClient.invalidateQueries({ queryKey: queryKeys.runs })
-      if (sessionId) queryClient.invalidateQueries({ queryKey: queryKeys.run(sessionId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs })
+      if (sessionId) void queryClient.invalidateQueries({ queryKey: queryKeys.run(sessionId) })
       if (typeof iteration === 'number') {
-        queryClient.invalidateQueries({ queryKey: iterationPrefix(iteration) })
+        void queryClient.invalidateQueries({ queryKey: iterationPrefix(iteration) })
       }
       break
 
     case 'session.updated':
-      queryClient.invalidateQueries({ queryKey: queryKeys.runs })
-      if (sessionId) queryClient.invalidateQueries({ queryKey: queryKeys.run(sessionId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs })
+      if (sessionId) void queryClient.invalidateQueries({ queryKey: queryKeys.run(sessionId) })
       break
 
     case 'score.recomputed':
       if (typeof iteration === 'number') {
-        queryClient.invalidateQueries({ queryKey: iterationPrefix(iteration) })
+        void queryClient.invalidateQueries({ queryKey: iterationPrefix(iteration) })
       }
       break
 
     case 'rubric.changed':
-      queryClient.invalidateQueries()
+      void queryClient.invalidateQueries()
       break
 
     case 'heartbeat':
@@ -77,7 +77,7 @@ export function useLiveUpdates(
       handlers: {
         onMessage: (topic, event) => invalidateForEvent(queryClient, topic, event),
         onReconnect: () => {
-          queryClient.invalidateQueries()
+          void queryClient.invalidateQueries()
         },
       },
     })

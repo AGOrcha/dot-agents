@@ -65,7 +65,7 @@ func minimalInstance(t *testing.T) *sandbox.Instance {
 
 // fixedCmdFn returns a cmdFn that immediately returns the given values
 // without spawning any subprocess.
-func fixedCmdFn(stdout []byte, stderr []byte, exitCode int, err error) cmdFn {
+func fixedCmdFn(stdout, stderr []byte, exitCode int, err error) cmdFn {
 	return func(_ context.Context, _ string, _ []string, _ string, _ []string) ([]byte, []byte, int, error) {
 		return stdout, stderr, exitCode, err
 	}
@@ -82,8 +82,7 @@ type call struct {
 // recordingCmdFn returns a cmdFn that records each invocation and returns
 // fixed values. The returned slice pointer accumulates calls.
 func recordingCmdFn(
-	stdout []byte,
-	stderr []byte,
+	stdout, stderr []byte,
 	exitCode int,
 	err error,
 ) (cmdFn, *[]call) {

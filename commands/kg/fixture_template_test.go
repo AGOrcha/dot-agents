@@ -67,12 +67,13 @@ func kgRepoTemplate() (string, error) {
 			{"init"},
 			{"config", "user.name", "test"},
 			{"config", "user.email", "test@example.com"},
-			// A `git commit` in any COPY of this template would otherwise
-			// spawn a detached `git maintenance run --auto --detach` that
-			// keeps creating and unlinking transient .git paths after the
-			// commit returns, racing the copy's own t.TempDir teardown.
-			// Copies inherit this local config, so setting it here covers
-			// every repo cloned from the template.
+			// Git runs `maintenance run --auto --detach` after a commit. That
+			// DETACHED process keeps writing and unlinking transient paths
+			// (objects/maintenance.lock, multi-pack-index, bitmap-ref-tips_*)
+			// under .git long after the commit returns, so a fixture that
+			// commits races its own t.TempDir RemoveAll. Copies inherit this
+			// config, so turning maintenance off in the template turns it off
+			// for every repo cloned from it.
 			{"config", "maintenance.auto", "false"},
 			{"config", "gc.auto", "0"},
 		} {

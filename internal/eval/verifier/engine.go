@@ -23,7 +23,7 @@ type BaseVerifier struct {
 	lang eval.Language
 	// runCmd is the seam for executing a single command. Tests inject a
 	// deterministic fake; production code uses runProcess.
-	runCmd func(ctx context.Context, workdir string, env []string, cmd []string) (stdout, stderr string, exitCode int, dur time.Duration, err error)
+	runCmd func(ctx context.Context, workdir string, env, cmd []string) (stdout, stderr string, exitCode int, dur time.Duration, err error)
 	// lookPath resolves toolchain binaries on PATH for the pre-flight. The seam
 	// defaults to exec.LookPath and is injected by tests so the toolchain-missing
 	// path can be exercised without mutating the process PATH.
@@ -118,8 +118,7 @@ func (b *BaseVerifier) preflight(build, test []string) (resolvedBuild, resolvedT
 func (b *BaseVerifier) runStep(
 	ctx context.Context,
 	workdir string,
-	env []string,
-	cmd []string,
+	env, cmd []string,
 	phase Phase,
 	result *VerifyResult,
 ) (stop bool, err error) {
@@ -150,7 +149,7 @@ func applyTimeout(ctx context.Context, sec int) (context.Context, context.Cancel
 // returned as an exitCode (not as an error); only exec-level failures
 // — context cancellation before start, binary not found — return a non-nil
 // error. The caller interprets exit codes.
-func runProcess(ctx context.Context, workdir string, env []string, cmd []string) (stdout, stderr string, exitCode int, dur time.Duration, err error) {
+func runProcess(ctx context.Context, workdir string, env, cmd []string) (stdout, stderr string, exitCode int, dur time.Duration, err error) {
 	if len(cmd) == 0 {
 		return "", "", 0, 0, fmt.Errorf("verifier: empty command")
 	}

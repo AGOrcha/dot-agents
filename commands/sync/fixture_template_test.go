@@ -77,14 +77,14 @@ func syncRepoTemplate() (string, error) {
 			{"init"},
 			{"config", "user.name", "Test"},
 			{"config", "user.email", "test@example.com"},
-			// `git commit` otherwise spawns a DETACHED
-			// `git maintenance run --auto --detach` that keeps creating and
-			// unlinking transient paths under .git (objects/maintenance.lock,
-			// multi-pack-index, bitmap-ref-tips_*) after the commit returns.
-			// That races copyGitTemplate's WalkDir over this shared template —
-			// an enumerated entry vanishes before it can be lstat'd — and a
-			// copy's own t.TempDir teardown. Set before the first commit;
-			// copies inherit it from the template's local config.
+			// Git runs `maintenance run --auto --detach` after a commit. That
+			// DETACHED process keeps writing and unlinking transient paths
+			// (objects/maintenance.lock, multi-pack-index, bitmap-ref-tips_*)
+			// under .git long after the commit returns, so it races both the
+			// template WalkDir copy below (a walked path vanishes before it is
+			// opened) and every copy's own t.TempDir RemoveAll. Turning
+			// maintenance off here freezes the template — and, because copies
+			// inherit this config, every repo cloned from it too.
 			{"config", "maintenance.auto", "false"},
 			{"config", "gc.auto", "0"},
 			{"commit", "--allow-empty", "-m", "seed"},

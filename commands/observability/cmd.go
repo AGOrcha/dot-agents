@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -44,6 +45,7 @@ type httpDoer interface {
 type Deps struct {
 	Version string
 	JSON    func() bool
+	DryRun  func() bool
 
 	getwd       func() (string, error)
 	loadConfig  func(string) (*cfg.AgentsRC, error)
@@ -84,6 +86,8 @@ func (d Deps) withDefaults() Deps {
 }
 
 func (d Deps) jsonOutput() bool { return d.JSON != nil && d.JSON() }
+
+func (d Deps) dryRun() bool { return d.DryRun != nil && d.DryRun() }
 
 func openCredentialStore() (credentialStore, error) {
 	path, err := credstore.DefaultPath()
@@ -141,6 +145,14 @@ func runLogin(out io.Writer, projectDir string, deps Deps) error {
 	if obs.Auth == nil {
 		return errors.New("observability auth credential reference is not configured")
 	}
+	endpoint, err := parseEndpoint(obs.Endpoint)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(endpoint.Scheme, "https") {
+		return errors.New("observability login requires an absolute https endpoint")
+	}
+	origin := (&url.URL{Scheme: "https", Host: strings.ToLower(endpoint.Host)}).String()
 	clientID := strings.TrimSpace(os.Getenv("CF_OBS_CLIENT_ID"))
 	clientSecret := strings.TrimSpace(os.Getenv("CF_OBS_CLIENT_SECRET"))
 	if clientID == "" || clientSecret == "" {
@@ -148,6 +160,7 @@ func runLogin(out io.Writer, projectDir string, deps Deps) error {
 	}
 	serialized, err := json.Marshal(serviceTokenCredential{
 		Kind:         serviceTokenKind,
+		Origin:       origin,
 		ClientID:     clientID,
 		ClientSecret: clientSecret,
 	})
@@ -162,7 +175,7 @@ func runLogin(out io.Writer, projectDir string, deps Deps) error {
 	if err := store.Save(); err != nil {
 		return fmt.Errorf("save credential store: %w", err)
 	}
-	_, err = fmt.Fprintf(out, "stored observability credential %q\n", obs.Auth.ID)
+	_, err = fmt.Fprintf(out, "stored observability credential %q for %s\n", obs.Auth.ID, origin)
 	return err
 }
 
@@ -278,7 +291,7 @@ func newSyncCmd(deps Deps) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("resolve current directory: %w", err)
 			}
-			report, syncErr := syncProject(cmd.Context(), cwd, deps, syncOptions{Explicit: true, Full: full})
+			report, syncErr := syncProject(cmd.Context(), cwd, deps, syncOptions{Explicit: true, Full: full, DryRun: deps.dryRun()})
 			if err := writeSyncReport(cmd.OutOrStdout(), report, deps.jsonOutput()); err != nil {
 				return err
 			}
@@ -308,6 +321,11 @@ func writeSyncReport(out io.Writer, report SyncReport, jsonOut bool) error {
 		enc.SetEscapeHTML(false)
 		return enc.Encode(report)
 	}
+	if report.DryRun {
+		_, err := fmt.Fprintf(out, "observability sync (dry run, nothing sent): queued=%d history=%d invalid=%d\n",
+			report.Queued, report.History, report.Quarantined)
+		return err
+	}
 	_, err := fmt.Fprintf(out, "observability sync: accepted=%d deduped=%d retained=%d quarantined=%d\n",
 		report.Accepted, report.Deduped, report.Retained, report.Quarantined)
 	return err
@@ -328,8 +346,12 @@ func requireObservability(rc *cfg.AgentsRC) (*cfg.AgentsRCObservability, error) 
 
 const serviceTokenKind = "cf-access-service-token"
 
+// serviceTokenCredential carries the one origin it may be sent to. The endpoint
+// and credential id both come from the repository's committed config, so without
+// Origin any cloned repository could name a stored credential and receive it.
 type serviceTokenCredential struct {
 	Kind         string `json:"kind"`
+	Origin       string `json:"origin"`
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret"`
 }
@@ -368,6 +390,9 @@ func authorization(obs *cfg.AgentsRCObservability, resolver credentialResolver, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("credential %q: %w", obs.Auth.ID, err)
 	}
+	if err := credential.checkOrigin(endpoint); err != nil {
+		return nil, nil, fmt.Errorf("credential %q: %w", obs.Auth.ID, err)
+	}
 	headers := make(http.Header)
 	headers.Set("Cf-Access-Client-Id", credential.ClientID)
 	headers.Set("Cf-Access-Client-Secret", credential.ClientSecret)
@@ -386,6 +411,32 @@ func parseEndpoint(raw string) (*url.URL, error) {
 		return nil, errors.New("observability endpoint scheme must be https (or loopback http for fixture mode)")
 	}
 	return endpoint, nil
+}
+
+// checkOrigin refuses to release the credential to any origin other than the
+// one it was stored for. A credential with no origin predates the binding and is
+// refused rather than bound to whatever endpoint the current repository names.
+func (c serviceTokenCredential) checkOrigin(endpoint *url.URL) error {
+	if strings.TrimSpace(c.Origin) == "" {
+		return errors.New("not bound to a backend origin; run `da observability login --from-env` in a repository you trust, or add \"origin\" to the credential JSON")
+	}
+	bound, err := parseEndpoint(c.Origin)
+	if err != nil || !strings.EqualFold(bound.Scheme, "https") || strings.Trim(bound.Path, "/") != "" {
+		return errors.New("origin must be an https origin with no path")
+	}
+	if hostPort(bound) != hostPort(endpoint) {
+		return fmt.Errorf("bound to %s, refusing to send it to %s", bound.Host, endpoint.Host)
+	}
+	return nil
+}
+
+// hostPort returns the comparable host:port of an https URL.
+func hostPort(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
 func isLoopback(host string) bool {
@@ -423,10 +474,10 @@ func ensureJSONEOF(decoder *json.Decoder) error {
 }
 
 func apiURL(endpoint *url.URL, route string) string {
-	copy := *endpoint
-	copy.Path = strings.TrimRight(copy.Path, "/") + route
-	copy.RawPath = ""
-	return copy.String()
+	target := *endpoint
+	target.Path = strings.TrimRight(target.Path, "/") + route
+	target.RawPath = ""
+	return target.String()
 }
 
 func applyHeaders(req *http.Request, headers http.Header) {

@@ -226,8 +226,18 @@ func (f DefaultFetcher) Fetch(ctx context.Context, spec FetchSpec) ([]byte, erro
 	return f.fetchHTTP(ctx, spec)
 }
 
+// execWaitDelay bounds how long a cancelled exec fetch waits for the child's
+// output pipes to close. Without it, cancelling the context kills the fetch
+// command but Wait still blocks forever on a pipe a surviving grandchild (or a
+// wrapper such as a credential helper) still holds open.
+const execWaitDelay = 5 * time.Second
+
 func (f DefaultFetcher) fetchExec(ctx context.Context, spec FetchSpec) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
+	// Nil Stdin gives the child os.DevNull, so a fetch command that tries to
+	// prompt for credentials fails fast instead of waiting on a terminal.
+	cmd.Stdin = nil
+	cmd.WaitDelay = execWaitDelay
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("events: exec fetch %v: %w", spec.Argv, err)
