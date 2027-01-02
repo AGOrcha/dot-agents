@@ -2,6 +2,7 @@
 
 **Spec ID:** `obs-dashboard-cf-deploy`
 **Status:** accepted contract for plan `obs-dashboard-cf-deploy`
+**Planned successor:** [multi-node-observability](../multi-node-observability/design.md) (draft) replaces D1, the D3 iteration key and version selection, and the D4 outbox. This contract applies until that ships.
 **Canonical root:** `.agents/workflow/specs/obs-dashboard-cf-deploy/`
 
 ## Problem
@@ -22,6 +23,8 @@ This spec promotes the Cloudflare deployment design from `.agents/proposals/agor
 ## Decisions
 
 ### D1 — Single tenant, client-side per-project routing
+
+> To be replaced by [multi-node-observability D5](../multi-node-observability/design.md#d5--one-deployment-serves-all-of-an-orgs-projects-maintainer-confirmed): one deployment per org, with a project registry.
 
 `obs.agorcha.dev` is the reference instance for **only** `github.com/AGOrcha/dot-agents`. It is not a shared multi-project router. Its Worker has an immutable deployment variable `OBS_PROJECT_ID=github.com/AGOrcha/dot-agents`; every ingest item whose `project_id` differs is rejected as `foreign_project` before a DO lookup or D1 write. The value is the canonical `<lowercase-host>/<path-without-.git>` form produced by `internal/gitremote/gitremote.go`.
 
