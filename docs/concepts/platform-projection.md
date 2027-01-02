@@ -257,7 +257,7 @@ De-selecting a hook, rule or MCP server is **filter-only**: the canonical copy s
 present-but-unselected name on its `selection` line so nothing becomes silently invisible.
 (`skills`/`agents` are the one kind `da install` also prunes, and only for a **project-scope**
 entry it had materialized from a declared source — see
-[Layered Configuration](../LAYERED_CONFIG_GUIDE.md#token-aware-set-union-the-selection-algorithm).)
+[Layered Configuration](./LAYERED_CONFIG_GUIDE.md#token-aware-set-union-the-selection-algorithm).)
 
 Hooks expressed only inside a platform settings file (`~/.agents/settings/<scope>/claude-code.json`)
 with no corresponding bundle name are **grandfathered always-on** and exempt from the filter;
