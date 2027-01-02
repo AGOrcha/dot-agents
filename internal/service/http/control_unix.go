@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -19,6 +20,33 @@ import (
 // (spec §2A cross-platform note: Unix-domain socket on POSIX, named pipe on
 // Windows, behind this one small listener/dialer seam).
 const unixNetwork = "unix"
+
+// ControlEndpointNoun names the local control endpoint in user-facing text.
+// On POSIX the endpoint is the socket file itself.
+const ControlEndpointNoun = "control socket"
+
+// ControlEndpoint returns the endpoint the control plane binds for the
+// configured control-socket path. On POSIX the path IS the endpoint; the
+// Windows arm derives a per-project pipe name from it.
+func ControlEndpoint(path string) string { return path }
+
+// ControlEndpointHints are the platform recovery steps offered when the
+// control endpoint cannot be bound.
+func ControlEndpointHints() []string {
+	return []string{
+		"Pass a shorter --control-socket path; the operating system caps a socket path at roughly 100 characters.",
+		"The directory must exist and be writable by this user.",
+	}
+}
+
+// defaultOwnerIdentity is the identity a stop peer must match on POSIX: the
+// effective uid of this process, rendered the same way defaultPeerIdentity
+// renders the peer's.
+func defaultOwnerIdentity() (string, error) { return formatUID(uint32(os.Geteuid())), nil }
+
+// formatUID renders a uid as the identity string the stop gate compares and
+// reports.
+func formatUID(uid uint32) string { return "uid " + strconv.FormatUint(uint64(uid), 10) }
 
 // staleDialTimeout bounds the probe that distinguishes a live service from a
 // stale socket file left behind by a crashed one.

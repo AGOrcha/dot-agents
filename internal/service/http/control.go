@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"sync"
 	"time"
 
@@ -43,11 +42,29 @@ var (
 	// listening on the control socket — the §D6 "CLI-routes-when-present"
 	// signal that callers use to fall back to direct cold-file operation.
 	ErrControlUnavailable = errors.New("service/http: control socket unavailable (is da service running?)")
-	// ErrStopNotAuthorized is returned when a stop request's peer credential
-	// does not match the service owner (spec OQ4 / §2A: filesystem-permission
-	// + peer-uid check replaces the old loopback network ACL).
+	// ErrStopNotAuthorized is returned when a stop request's peer identity
+	// does not match the service owner (spec OQ4 / §2A: an access-controlled
+	// endpoint plus a peer-identity check replaces the old loopback network
+	// ACL).
 	ErrStopNotAuthorized = errors.New("service/http: stop refused, peer not authorized")
 )
+
+// ControlListenError reports that a control plane could not bind its local
+// endpoint. It carries the endpoint as the platform actually names it (the
+// socket path on POSIX, the derived pipe name on Windows) so the CLI can
+// tell an endpoint conflict apart from an HTTP-edge bind failure and name
+// the right thing in its recovery steps. Error() is the underlying cause
+// verbatim — the wrapper adds classification, not prose.
+type ControlListenError struct {
+	// Endpoint is the platform endpoint the bind was attempted on.
+	Endpoint string
+	// Err is the transport's own bind failure.
+	Err error
+}
+
+func (e *ControlListenError) Error() string { return e.Err.Error() }
+
+func (e *ControlListenError) Unwrap() error { return e.Err }
 
 // controlRequest is the single message a client sends per connection.
 type controlRequest struct {
@@ -62,24 +79,28 @@ type controlResponse struct {
 }
 
 // Control is the local control-plane listener of the service transport layer
-// (spec §2A "local control plane" row): a Unix-domain socket (named pipe on
-// Windows — not yet implemented, see control_windows.go) that answers
-// `da service status` / `da service stop` and the §D6 CLI-routes-when-present
-// path. Stop is authorized by socket file permission plus a peer-credential
-// check (SO_PEERCRED on Linux, LOCAL_PEERCRED on macOS), never by a network
-// ACL. Construct with NewControl.
+// (spec §2A "local control plane" row): a Unix-domain socket on POSIX, a
+// per-project named pipe on Windows (see control_unix.go / control_windows.go)
+// that answers `da service status` / `da service stop` and the §D6
+// CLI-routes-when-present path. Stop is authorized by the endpoint's
+// owner-only access rule plus a peer-identity check (SO_PEERCRED on Linux,
+// LOCAL_PEERCRED on macOS, the pipe client's token SID on Windows), never by
+// a network ACL. Construct with NewControl.
 type Control struct {
 	socketPath  string
 	provider    StateProvider
 	requestStop func()
 
-	// peerUID resolves the connecting peer's uid; defaults to the platform
+	// peerIdentity resolves the connecting peer's OS identity — "uid 501" on
+	// POSIX, "sid S-1-5-…" on Windows. It defaults to the platform
 	// peer-credential reader and is overridable in tests to exercise the
 	// authorization branches deterministically.
-	peerUID func(net.Conn) (uint32, error)
-	// ownerUID is the uid a stop peer must match; defaults to the effective
-	// uid of this process.
-	ownerUID int
+	peerIdentity func(net.Conn) (string, error)
+	// ownerIdentity resolves the identity a stop peer must match: this
+	// process's own. It is a function, not a value, because the Windows
+	// answer is a token read that can fail, while the POSIX one is a
+	// getuid that cannot.
+	ownerIdentity func() (string, error)
 	// onListen, when set, fires once this control plane's socket is bound.
 	// It is how the composing runtime learns that IT owns the socket, which
 	// a dial of the path cannot tell it (the answer may come from the
@@ -95,11 +116,11 @@ type Control struct {
 // cancel the runtime context that Serve (and the HTTP edge) run under.
 func NewControl(socketPath string, provider StateProvider, requestStop func()) *Control {
 	return &Control{
-		socketPath:  socketPath,
-		provider:    provider,
-		requestStop: requestStop,
-		peerUID:     defaultPeerUID,
-		ownerUID:    os.Geteuid(),
+		socketPath:    socketPath,
+		provider:      provider,
+		requestStop:   requestStop,
+		peerIdentity:  defaultPeerIdentity,
+		ownerIdentity: defaultOwnerIdentity,
 	}
 }
 
@@ -116,7 +137,7 @@ func (c *Control) SocketPath() string { return c.socketPath }
 func (c *Control) Serve(ctx context.Context) error {
 	ln, err := listenControl(c.socketPath)
 	if err != nil {
-		return err
+		return &ControlListenError{Endpoint: ControlEndpoint(c.socketPath), Err: err}
 	}
 	if c.onListen != nil {
 		c.onListen()
@@ -181,17 +202,22 @@ func (c *Control) dispatch(conn net.Conn, req controlRequest) (controlResponse, 
 	}
 }
 
-// authorizeStop enforces the §2A stop gate: the connecting peer's credential
-// (uid) must match the service owner's effective uid. The socket file's 0600
-// mode is the first fence; this check is the second, and the one that holds
-// even where the platform is lax about socket-file permission enforcement.
+// authorizeStop enforces the §2A stop gate: the connecting peer's OS-attested
+// identity must match this service's own. The endpoint's access control (the
+// socket file's 0600 mode on POSIX, the pipe's owner-only security descriptor
+// on Windows) is the first fence; this check is the second, and the one that
+// holds even where the platform is lax about enforcing the first.
 func (c *Control) authorizeStop(conn net.Conn) error {
-	uid, err := c.peerUID(conn)
+	owner, err := c.ownerIdentity()
+	if err != nil {
+		return fmt.Errorf("%w (service identity unavailable: %v)", ErrStopNotAuthorized, err)
+	}
+	peer, err := c.peerIdentity(conn)
 	if err != nil {
 		return fmt.Errorf("%w (peer credential unavailable: %v)", ErrStopNotAuthorized, err)
 	}
-	if int(uid) != c.ownerUID {
-		return fmt.Errorf("%w (peer uid %d, owner uid %d)", ErrStopNotAuthorized, uid, c.ownerUID)
+	if peer != owner {
+		return fmt.Errorf("%w (peer %s, owner %s)", ErrStopNotAuthorized, peer, owner)
 	}
 	return nil
 }

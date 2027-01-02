@@ -14,8 +14,8 @@ import (
 var errPeerCredUnsupported = errors.New(
 	"service/http: peer-credential check not implemented on this platform; stop refused")
 
-// defaultPeerUID fails on POSIX platforms other than Linux/macOS until a
+// defaultPeerIdentity fails on POSIX platforms other than Linux/macOS until a
 // per-platform getsockopt (e.g. LOCAL_PEERCRED on FreeBSD) is wired.
-func defaultPeerUID(net.Conn) (uint32, error) {
-	return 0, errPeerCredUnsupported
+func defaultPeerIdentity(net.Conn) (string, error) {
+	return "", errPeerCredUnsupported
 }

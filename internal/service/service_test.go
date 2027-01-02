@@ -28,15 +28,6 @@ const (
 	runReturnTimeout = 5 * time.Second
 )
 
-// skipNoControlPlane skips tests that need the local control plane where it
-// is not implemented (the Windows named-pipe transport is deferred work).
-func skipNoControlPlane(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("named-pipe control plane not implemented on windows")
-	}
-}
-
 // sock returns a short per-test socket path (UDS paths are limited to ~104
 // bytes on macOS, so the default under a deep temp RepoDir is avoided).
 func sock(t *testing.T) string {
@@ -142,7 +133,6 @@ func waitHealthz(t *testing.T, addr string) {
 // published within 2s; cancelling the context shuts everything down cleanly
 // within 5s — both listeners provably gone.
 func TestRunLifecycle(t *testing.T) {
-	skipNoControlPlane(t)
 	repo := gitRepo(t)
 	bus := events.NewInProcBus()
 	sub, unsubscribe, err := bus.Subscribe(events.TopicIterationScored)
@@ -211,7 +201,6 @@ func TestRunLifecycle(t *testing.T) {
 // on the peer-credential-gated control socket shuts the whole runtime down
 // cleanly, without touching the parent context.
 func TestRunStopViaControl(t *testing.T) {
-	skipNoControlPlane(t)
 	cfg := Config{
 		RepoDir:         t.TempDir(),
 		ControlSocket:   sock(t),
@@ -284,32 +273,34 @@ func TestRunIterLogDirBlocked(t *testing.T) {
 }
 
 // TestRunControlSocketBusy proves a second runtime against a live control
-// socket fails fast — and tears the sibling HTTP edge down with it instead
-// of leaving half a service running.
+// endpoint fails fast — and tears the sibling HTTP edge down with it instead
+// of leaving half a service running. The first runtime keeps serving.
 func TestRunControlSocketBusy(t *testing.T) {
-	skipNoControlPlane(t)
 	socket := sock(t)
-	ln, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatalf("occupy socket: %v", err)
-	}
-	defer func() { _ = ln.Close() }()
+	first := Config{RepoDir: t.TempDir(), ControlSocket: socket, HTTPAddr: freeAddr(t)}
+	cancelFirst, firstDone := startRun(t, first)
+	waitControl(t, socket)
 
-	cfg := Config{RepoDir: t.TempDir(), ControlSocket: socket, HTTPAddr: freeAddr(t)}
-	_, done := startRun(t, cfg)
-	err = waitRun(t, done)
+	second := Config{RepoDir: t.TempDir(), ControlSocket: socket, HTTPAddr: freeAddr(t)}
+	_, done := startRun(t, second)
+	err := waitRun(t, done)
 	if err == nil || !strings.Contains(err.Error(), "already served") {
-		t.Fatalf("Run = %v, want already-served control socket error", err)
+		t.Fatalf("Run = %v, want already-served control endpoint error", err)
 	}
-	if _, getErr := nethttp.Get("http://" + cfg.HTTPAddr + "/healthz"); getErr == nil {
+	if _, getErr := nethttp.Get("http://" + second.HTTPAddr + "/healthz"); getErr == nil {
 		t.Error("HTTP edge still serving after control listener failure")
+	}
+	waitControl(t, socket) // the instance that owns the endpoint is unharmed
+
+	cancelFirst()
+	if err := waitRun(t, firstDone); err != nil {
+		t.Fatalf("the serving runtime returned %v", err)
 	}
 }
 
-// TestRunHTTPAddrBusy proves an unbindable HTTP edge fails Run fast and
-// tears the control plane down with it (the socket file is unlinked).
+// TestRunHTTPAddrBusy proves an unbindable HTTP edge fails Run fast, names
+// the address it could not take, and tears the control plane down with it.
 func TestRunHTTPAddrBusy(t *testing.T) {
-	skipNoControlPlane(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("occupy port: %v", err)
@@ -322,15 +313,20 @@ func TestRunHTTPAddrBusy(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "listen") {
 		t.Fatalf("Run = %v, want HTTP listen error", err)
 	}
-	if _, statErr := os.Stat(cfg.ControlSocket); !errors.Is(statErr, os.ErrNotExist) {
-		t.Errorf("control socket still present after edge failure (stat err %v)", statErr)
+	if !strings.Contains(err.Error(), cfg.HTTPAddr) {
+		t.Errorf("error %q does not name the busy address %s", err, cfg.HTTPAddr)
+	}
+	if _, ctlErr := servicehttp.NewControlClient(cfg.ControlSocket).Status(context.Background()); ctlErr == nil {
+		t.Error("the control plane still answers after the edge failed to bind")
 	}
 }
 
 // TestRunTriggerStartFailure surfaces a scheduler start failure: the
 // ingester's fsnotify trigger cannot watch an unreadable iteration-log dir.
 func TestRunTriggerStartFailure(t *testing.T) {
-	skipNoControlPlane(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("a 0000 directory still opens on Windows; there is no equivalent unreadable dir")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("directory permissions do not bind as root")
 	}
@@ -396,21 +392,6 @@ func TestShutdownWithinAbandonsUndrainableScheduler(t *testing.T) {
 	}
 }
 
-// TestRunWindowsControlUnsupported pins the Windows fail-fast contract: until
-// the named-pipe control plane lands, Run returns the deferred-transport
-// error instead of serving half a runtime.
-func TestRunWindowsControlUnsupported(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("windows-only contract")
-	}
-	cfg := Config{RepoDir: t.TempDir(), HTTPAddr: freeAddr(t)}
-	_, done := startRun(t, cfg)
-	err := waitRun(t, done)
-	if err == nil || !strings.Contains(err.Error(), "named-pipe") {
-		t.Fatalf("Run = %v, want named-pipe-unsupported error", err)
-	}
-}
-
 // TestShutdownWithinCleanAndListenerError covers shutdownWithin's in-budget
 // paths without a live runtime: a clean drain returns nil; a preset listener
 // error (a bind failure that began shutdown) is the returned cause; and a
@@ -472,7 +453,6 @@ func TestShutdownWithinAbandonsHungListener(t *testing.T) {
 // abandon-straggler leak is a separate, documented budget-exceeded trade and
 // does not apply here — every task honours cancellation.)
 func TestRunLeavesNoGoroutines(t *testing.T) {
-	skipNoControlPlane(t)
 	base := runtime.NumGoroutine()
 
 	cfg := Config{
@@ -504,7 +484,6 @@ func TestRunLeavesNoGoroutines(t *testing.T) {
 // never by a probe that another instance could answer — and only after both
 // are serving.
 func TestRunOnReadyFiresOnceBothListenersAreBound(t *testing.T) {
-	skipNoControlPlane(t)
 	ready := make(chan struct{})
 	cfg := Config{
 		RepoDir:       t.TempDir(),
@@ -532,7 +511,6 @@ func TestRunOnReadyFiresOnceBothListenersAreBound(t *testing.T) {
 // that cannot bind must never report itself ready, or a caller would claim a
 // pidfile for a service that is about to die.
 func TestRunOnReadyStaysSilentWhenAListenerFails(t *testing.T) {
-	skipNoControlPlane(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("occupy port: %v", err)

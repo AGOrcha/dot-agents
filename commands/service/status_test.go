@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	servicehttp "github.com/AGOrcha/dot-agents/internal/service/http"
 	"github.com/AGOrcha/dot-agents/internal/service/scheduler"
 	"github.com/AGOrcha/dot-agents/internal/service/tasks"
 )
@@ -34,7 +35,7 @@ func TestStatus_RendersTheTaskTable(t *testing.T) {
 		t.Fatalf("status: %v\n%s", err, out)
 	}
 	for _, want := range []string{
-		sock, "TASK", "LAST ERROR",
+		servicehttp.ControlEndpoint(sock), "TASK", "LAST ERROR",
 		tasks.IterLogIngesterName, "idle", "2027-01-02T10:30:00Z",
 		"busy", "running",
 		tasks.RescoreName, "failing", "rubric read failed",
@@ -86,8 +87,8 @@ func TestStatus_JSONCarriesSocketAndTasks(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("status --json is not JSON: %v\n%s", err, out)
 	}
-	if report.ControlSocket != sock || len(report.Tasks) != 3 {
-		t.Fatalf("report = %+v, want the socket and three tasks", report)
+	if report.ControlSocket != servicehttp.ControlEndpoint(sock) || len(report.Tasks) != 3 {
+		t.Fatalf("report = %+v, want the control endpoint and three tasks", report)
 	}
 	if report.Tasks[2].LastError != "rubric read failed" {
 		t.Errorf("task errors must survive the JSON envelope: %+v", report.Tasks[2])
@@ -105,7 +106,9 @@ func TestStatus_NoServiceRunning(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected status to fail with no service running; output:\n%s", out)
 	}
-	for _, want := range []string{"no da service is answering", sock, "da service run", "Detail:"} {
+	for _, want := range []string{
+		"no da service is answering", servicehttp.ControlEndpoint(sock), "da service run", "Detail:",
+	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q omits %q", err, want)
 		}

@@ -7,6 +7,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	servicehttp "github.com/AGOrcha/dot-agents/internal/service/http"
 	"github.com/AGOrcha/dot-agents/internal/service/scheduler"
 	"github.com/spf13/cobra"
 )
@@ -24,10 +25,10 @@ func newStatusCmd(deps Deps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show the running service's task health",
-		Long: "Queries the running service over its local control socket and renders one\n" +
-			"row per background task: run count, dropped triggers, consecutive\n" +
+		Long: "Queries the running service over its local control endpoint and renders\n" +
+			"one row per background task: run count, dropped triggers, consecutive\n" +
 			"failures, last and next run, and the last error.\n\n" +
-			"It reads the same socket da service run created, so pass the\n" +
+			"It reaches the same endpoint da service run created, so pass the\n" +
 			"--control-socket (or --repo-dir) the service was started with. When no\n" +
 			"service answers, the command fails rather than reporting an empty table.",
 		Args: cobra.NoArgs,
@@ -59,15 +60,15 @@ func (d Deps) runStatus(cmd *cobra.Command, f commonFlags) error {
 	}
 	out := cmd.OutOrStdout()
 	if d.jsonOutput() {
-		return writeJSON(out, statusReport{ControlSocket: p.controlSocket, Tasks: states})
+		return writeJSON(out, statusReport{ControlSocket: controlEndpoint(p), Tasks: states})
 	}
-	renderStatus(out, p.controlSocket, states)
+	renderStatus(out, controlEndpoint(p), states)
 	return nil
 }
 
 // statusReport is the `da service status --json` envelope: the task states
-// plus the socket they were read from, so a machine consumer can tell two
-// instances apart.
+// plus the control endpoint they were read from, so a machine consumer can
+// tell two instances apart.
 type statusReport struct {
 	ControlSocket string                `json:"control_socket"`
 	Tasks         []scheduler.TaskState `json:"tasks"`
@@ -76,8 +77,8 @@ type statusReport struct {
 // renderStatus prints the task-health table. The column set mirrors
 // scheduler.TaskState so an operator reading the table and a consumer reading
 // /api/tasks see the same facts.
-func renderStatus(out io.Writer, socketPath string, states []scheduler.TaskState) {
-	fmt.Fprintf(out, "da service running (control socket %s)\n\n", socketPath)
+func renderStatus(out io.Writer, endpoint string, states []scheduler.TaskState) {
+	fmt.Fprintf(out, "da service running (%s %s)\n\n", servicehttp.ControlEndpointNoun, endpoint)
 	if len(states) == 0 {
 		fmt.Fprintln(out, "No tasks are registered.")
 		return

@@ -10,12 +10,14 @@
 //     that lets sibling plans (R2's dashboard, R5's review queue) stitch
 //     handlers under arbitrary prefixes without modifying this package (D5).
 //
-//   - Control — the local control plane, a Unix-domain socket (named pipe on
-//     Windows; see control_windows.go) answering `da service status`/`stop`
-//     and the §D6 CLI-routes-when-present path. Same-host traffic pays no
-//     TCP/TLS/HTTP overhead, and stop is authorized by socket file permission
-//     plus a kernel peer-credential check (SO_PEERCRED / LOCAL_PEERCRED) —
-//     replacing the earlier "POST /admin/stop gated on loopback" shape (OQ4).
+//   - Control — the local control plane, a Unix-domain socket on POSIX and a
+//     per-project named pipe on Windows (see control_unix.go /
+//     control_windows.go), answering `da service status`/`stop` and the §D6
+//     CLI-routes-when-present path. Same-host traffic pays no TCP/TLS/HTTP
+//     overhead, and stop is authorized by the endpoint's owner-only access
+//     rule plus an OS-attested peer identity (SO_PEERCRED / LOCAL_PEERCRED /
+//     the pipe client's token SID) — replacing the earlier "POST /admin/stop
+//     gated on loopback" shape (OQ4).
 //
 // The §2A selection rule decides which listener a future surface belongs on:
 // HTTP for browser-facing, cross-machine, or external-HTTP-tool surfaces;

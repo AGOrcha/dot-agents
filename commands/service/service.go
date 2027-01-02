@@ -8,8 +8,9 @@
 // while this package owns flag parsing, path resolution, process shape
 // (foreground vs detached + pidfile) and rendering. `status` and `stop` never
 // speak HTTP — they ride the Unix-domain-socket / named-pipe control plane
-// (spec §2A "local control plane" row), so stop is authorized by socket file
-// permission plus a peer-credential check rather than a network ACL.
+// (spec §2A "local control plane" row), so stop is authorized by the
+// endpoint's owner-only access rule plus a peer-identity check rather than a
+// network ACL.
 package service
 
 import (
@@ -136,13 +137,14 @@ func NewCmd(deps Deps) *cobra.Command {
 		Long: "Runs the background worker service: the iteration-log ingester and the\n" +
 			"rubric-bump rescorer, plus a loopback HTTP edge serving /healthz and\n" +
 			"/api/tasks.\n\n" +
-			"run starts the service in the foreground and exits cleanly on SIGINT or\n" +
-			"SIGTERM; run -d backgrounds it and writes a pidfile instead. status and\n" +
-			"stop talk to a running instance over its local control socket, so both\n" +
-			"need the same --control-socket (or the same --repo-dir) the service was\n" +
-			"started with. stop is authorized by the socket's owner-only permission\n" +
-			"plus a peer-credential check, so only the user that started the service\n" +
-			"can stop it.",
+			"run starts the service in the foreground and exits cleanly on an\n" +
+			"interrupt; run -d backgrounds it and writes a pidfile instead. status and\n" +
+			"stop talk to a running instance over its local control endpoint — a\n" +
+			"Unix-domain socket, or a per-project named pipe on Windows — so both need\n" +
+			"the same --control-socket (or the same --repo-dir) the service was\n" +
+			"started with. stop is authorized by the endpoint's owner-only access rule\n" +
+			"plus a peer-identity check, so only the user that started the service can\n" +
+			"stop it.",
 		Example: deps.ExampleBlock(
 			"  # foreground, default loopback edge and per-repo control socket",
 			"  da service run",
@@ -172,7 +174,8 @@ const (
 // so `run`, `status` and `stop` describe the same path resolution identically.
 func bindCommonFlags(cmd *cobra.Command, f *commonFlags) {
 	cmd.Flags().StringVar(&f.controlSocket, controlSocketFlag, "",
-		"Control socket path (default: <repo-dir>/.agents/active/"+svc.ControlSocketName+")")
+		"Control endpoint; a path on POSIX, the key the per-project pipe name is derived from on Windows"+
+			" (default: <repo-dir>/.agents/active/"+svc.ControlSocketName+")")
 	cmd.Flags().StringVar(&f.repoDir, repoDirFlag, "",
 		"Repository root the service reads state from (default: current directory)")
 	cmd.Flags().StringVar(&f.pidFile, pidFileFlag, "",

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	svc "github.com/AGOrcha/dot-agents/internal/service"
+	servicehttp "github.com/AGOrcha/dot-agents/internal/service/http"
 )
 
 // Startup is gated on this process's own runtime, never on a probe of the
@@ -48,7 +49,7 @@ func (d Deps) refuseWhenRunning(ctx context.Context, p paths) error {
 // belongs to someone else — either found before starting, or discovered when
 // this runtime lost the race for it.
 func (d Deps) alreadyRunningError(p paths) error {
-	msg := fmt.Sprintf("a da service is already running on %s", p.controlSocket)
+	msg := fmt.Sprintf("a da service is already running on %s", controlEndpoint(p))
 	if pid, ok := readPIDFile(p.pidFile); ok {
 		msg = fmt.Sprintf("%s (pid %d)", msg, pid)
 	}
@@ -152,28 +153,29 @@ func exitedBeforeServing(err error) error {
 }
 
 // startupError renders a failed start. Losing the race for the control
-// socket is reported as "already running" — checked first, because the bind
-// error underneath it ("address in use") would otherwise be dressed up as a
-// configuration problem. A listener that could not bind for any other reason
-// names the address or socket path and the flag that changes it.
+// endpoint is reported as "already running" — checked first, because the bind
+// error underneath it ("address in use", "pipe already exists") would
+// otherwise be dressed up as a configuration problem. A listener that could
+// not bind for any other reason names the address or the endpoint and the
+// flag that changes it.
 func (d Deps) startupError(ctx context.Context, err error, cfg svc.Config, p paths) error {
 	if d.controlAnswers(ctx, d.newClient(cfg.ControlSocket)) {
 		return d.alreadyRunningError(p)
 	}
+	var listenErr *servicehttp.ControlListenError
+	if errors.As(err, &listenErr) {
+		return d.ErrorWithHints(
+			fmt.Sprintf("could not bind the %s %s: %v", servicehttp.ControlEndpointNoun, listenErr.Endpoint, err),
+			servicehttp.ControlEndpointHints()...)
+	}
 	var opErr *net.OpError
-	if !errors.As(err, &opErr) || opErr.Op != "listen" {
+	if !errors.As(err, &opErr) || opErr.Op != "listen" || opErr.Net != "tcp" {
 		return fmt.Errorf("da service run: %w", err)
 	}
-	if opErr.Net == "tcp" {
-		return d.ErrorWithHints(
-			fmt.Sprintf("could not bind the HTTP edge to %s: %v", cfg.HTTPAddr, err),
-			"That address is already taken — every repo shares the default port, so a service running for another repo holds it.",
-			"Give this instance its own port with --addr, for example --addr 127.0.0.1:7879.")
-	}
 	return d.ErrorWithHints(
-		fmt.Sprintf("could not bind the control socket %s: %v", cfg.ControlSocket, err),
-		"Pass a shorter --control-socket path; the operating system caps a socket path at roughly 100 characters.",
-		"The directory must exist and be writable by this user.")
+		fmt.Sprintf("could not bind the HTTP edge to %s: %v", cfg.HTTPAddr, err),
+		"That address is already taken — every repo shares the default port, so a service running for another repo holds it.",
+		"Give this instance its own port with --addr, for example --addr 127.0.0.1:7879.")
 }
 
 // readLogTail returns the end of a failed child's output as a single line,

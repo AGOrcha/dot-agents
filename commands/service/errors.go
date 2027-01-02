@@ -14,6 +14,11 @@ const (
 	socketHint = "Pass the --control-socket (or --repo-dir) the service was started with if it is not the default."
 )
 
+// controlEndpoint is what the user-facing text names: the control socket
+// path on POSIX, the derived pipe name on Windows. Both round-trip through
+// --control-socket, so an operator can copy what they are shown.
+func controlEndpoint(p paths) string { return servicehttp.ControlEndpoint(p.controlSocket) }
+
 // notAnsweringError turns a control-plane failure into the CLI error shape:
 // an actionable primary message, with recovery steps and the underlying
 // cause as hints (docs/ERROR_MESSAGE_CONTRACT.md). verb names the subcommand
@@ -27,7 +32,7 @@ func (d Deps) notAnsweringError(verb string, p paths, cause error) error {
 			detailHint(cause))
 	case errors.Is(cause, servicehttp.ErrControlUnavailable):
 		return d.ErrorWithHints(
-			fmt.Sprintf("no da service is answering on %s", p.controlSocket),
+			fmt.Sprintf("no da service is answering on %s", controlEndpoint(p)),
 			d.unavailableHints(p, cause)...)
 	default:
 		return fmt.Errorf("da service %s: %w", verb, cause)

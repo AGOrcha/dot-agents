@@ -24,7 +24,8 @@ func TestStop_AcknowledgesTheRequest(t *testing.T) {
 	if client.stopCalls != 1 {
 		t.Errorf("stop sent %d requests, want 1", client.stopCalls)
 	}
-	if !strings.Contains(out, "da service stopping") || !strings.Contains(out, sock) {
+	if !strings.Contains(out, "da service stopping") ||
+		!strings.Contains(out, servicehttp.ControlEndpoint(sock)) {
 		t.Errorf("stop output should name what it stopped:\n%s", out)
 	}
 }
@@ -43,8 +44,8 @@ func TestStop_JSONReportsTheStoppedInstance(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("stop --json is not JSON: %v\n%s", err, out)
 	}
-	if !report.Stopped || report.ControlSocket != sock {
-		t.Errorf("report = %+v, want stopped=true for %s", report, sock)
+	if !report.Stopped || report.ControlSocket != servicehttp.ControlEndpoint(sock) {
+		t.Errorf("report = %+v, want stopped=true for %s", report, servicehttp.ControlEndpoint(sock))
 	}
 }
 
@@ -58,7 +59,7 @@ func TestStop_NoServiceRunning(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected stop to fail with no service running; output:\n%s", out)
 	}
-	for _, want := range []string{"no da service is answering", sock, "da service run"} {
+	for _, want := range []string{"no da service is answering", servicehttp.ControlEndpoint(sock), "da service run"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q omits %q", err, want)
 		}

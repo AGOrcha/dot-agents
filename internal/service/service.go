@@ -2,9 +2,9 @@
 // sibling packages ship (spec §2A shape, OQ5 option B): the event bus behind
 // the D4.1 EventBus interface seam, the in-process scheduler hosting the two
 // v1 background tasks (iter-log ingester + rubric-bump rescorer), and BOTH
-// transport listeners — the Unix-domain-socket control plane (`da service
-// status`/`stop`, peer-credential gated per OQ4/§2A) and the HTTP/SSE edge
-// (loopback-only by default per OQ3).
+// transport listeners — the local control plane (`da service status`/`stop`,
+// peer-identity gated per OQ4/§2A; a Unix-domain socket on POSIX, a named
+// pipe on Windows) and the HTTP/SSE edge (loopback-only by default per OQ3).
 //
 // The package owns composition and lifecycle only: construction order is
 // bus → scheduler (tasks registered) → listeners, and shutdown unwinds in
@@ -43,7 +43,7 @@ import (
 const shutdownTimeout = 5 * time.Second
 
 // listenerCount is the number of transport listeners the runtime serves: the
-// UDS control plane and the HTTP/SSE edge (spec §2A surface→transport map).
+// local control plane and the HTTP/SSE edge (spec §2A surface→transport map).
 const listenerCount = 2
 
 // ErrUnknownTask is returned by Run when Config.EnabledTasks names a task
