@@ -13,10 +13,13 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// evalIteration is the fixed iteration number of every eval run. Per R4 spec
+// EvalIteration is the fixed iteration number of every eval run. Per R4 spec
 // OQ2 (recommendation applied) v1 scoring is 1-shot — a run is a single
-// sample, so its iteration log holds exactly iter-1.
-const evalIteration = 1
+// sample, so its iteration log holds exactly iter-1. It is exported because
+// addressing an eval run's score is addressing iteration 1 of its log: the
+// CLI (`da score iteration <run-id>`) needs the same constant, and a second
+// literal `1` elsewhere would be a silent fork of the 1-shot decision.
+const EvalIteration = 1
 
 // iterationLogDirName is the iteration-log directory under a run dir — the
 // eval-namespaced iter-log root of spec invariant D4.6.
@@ -35,6 +38,11 @@ var (
 	// ErrNilTaskSpec is returned by ScoreRun when the run carries no task
 	// spec.
 	ErrNilTaskSpec = errors.New("scoringbridge: task spec is nil")
+
+	// ErrNoEvalRecord is returned by RescoreRun when the run's iteration
+	// log holds no iter-1 record — a run directory that never reached the
+	// score stage, or a half-written one.
+	ErrNoEvalRecord = errors.New("scoringbridge: eval run has no iter-1 record")
 )
 
 // IterationLogDir returns the eval-namespaced iteration-log directory for a
@@ -176,14 +184,13 @@ func ScoreRun(run EvalRun) (Result, error) {
 	if err := fsops.MkdirAll(iterDir, 0o755); err != nil {
 		return Result{}, fmt.Errorf("scoringbridge: create eval iter-log dir: %w", err)
 	}
-	recordPath := filepath.Join(iterDir, fmt.Sprintf("iter-%d.yaml", evalIteration))
+	recordPath := filepath.Join(iterDir, fmt.Sprintf("iter-%d.yaml", EvalIteration))
 	if err := fsops.WriteFileAtomic(recordPath, data); err != nil {
 		return Result{}, fmt.Errorf("scoringbridge: write iteration record: %w", err)
 	}
 
 	rec := emit.toIterationRecord()
-	set := assembleSignals(rec, run.RunDir)
-	score := scoring.DefaultRubric().Score(set)
+	set, score := scoreRecord(rec, run.RunDir)
 	scorePath, err := scoring.WriteIterationScore(iterDir, score)
 	if err != nil {
 		return Result{}, fmt.Errorf("scoringbridge: persist score: %w", err)
@@ -197,6 +204,67 @@ func ScoreRun(run EvalRun) (Result, error) {
 		Signals:    set,
 		Score:      score,
 	}, nil
+}
+
+// RescoreRun re-scores an ALREADY PERSISTED eval run from its run directory:
+// it reloads <runDir>/iteration-log/iter-1.yaml through the same loader
+// production scoring uses and runs it through [scoreRecord] — the identical
+// assembly + rubric application [ScoreRun] performed. Under an unchanged
+// rubric the result is therefore equal to the run's original score by
+// construction, which is what lets `da score run` sweep the eval runs without
+// ever degrading a stored score.
+//
+// The generic scoring.BuildSignalSets / scoring.ScoreIteration path CANNOT be
+// used for this: it would resolve the record's `commit` (an eval run records
+// the source repo's BASE commit) against the real repository and report a
+// `landed` sub-score for work that never landed, and it would resolve the
+// record's artifact paths against the repo root instead of the run dir. The
+// eval substitutions live in [assembleSignals]; this entry point is how a
+// re-scoring caller reuses them instead of re-deriving them.
+//
+// Nothing is written — persistence stays the caller's decision (`--no-write`).
+func RescoreRun(runDir string) (Result, error) {
+	if strings.TrimSpace(runDir) == "" {
+		return Result{}, ErrEmptyRunDir
+	}
+	iterDir := IterationLogDir(runDir)
+	records, err := scoring.LoadIterationLog(iterDir)
+	if err != nil {
+		return Result{}, fmt.Errorf("scoringbridge: load eval iteration log: %w", err)
+	}
+	rec, ok := findEvalRecord(records)
+	if !ok {
+		return Result{}, fmt.Errorf("%w: %s", ErrNoEvalRecord, iterDir)
+	}
+	set, score := scoreRecord(rec, runDir)
+	return Result{
+		IterLogDir: iterDir,
+		RecordPath: filepath.Join(iterDir, fmt.Sprintf("iter-%d.yaml", EvalIteration)),
+		Record:     rec,
+		Signals:    set,
+		Score:      score,
+	}, nil
+}
+
+// findEvalRecord picks the 1-shot eval iteration out of a loaded eval
+// iteration log. A log that holds other iteration numbers is not an eval run
+// this package produced, so only iter-1 counts.
+func findEvalRecord(records []scoring.IterationRecord) (scoring.IterationRecord, bool) {
+	for _, rec := range records {
+		if rec.Iteration == EvalIteration {
+			return rec, true
+		}
+	}
+	return scoring.IterationRecord{}, false
+}
+
+// scoreRecord is the single eval scoring step: assemble the production signal
+// set with the eval substitutions, then apply the production rubric. Both the
+// first scoring of a run ([ScoreRun]) and every re-scoring ([RescoreRun]) go
+// through it, so the two can never drift apart.
+func scoreRecord(rec scoring.IterationRecord, runDir string) (scoring.SignalSet, scoring.Score) {
+	set := assembleSignals(rec, runDir)
+	return set, scoring.DefaultRubric().Score(set)
 }
 
 // assembleSignals builds the production SignalSet for the emitted record.
@@ -215,8 +283,8 @@ func assembleSignals(rec scoring.IterationRecord, runDir string) scoring.SignalS
 		evalGitSignals(),
 		tokenSignals(rec.SessionTokens),
 		evalObjectives(),
-		scoring.ExtractHookOutcomesSignal(iterDir, evalIteration),
-		scoring.ExtractHumanLabelSignals(iterDir, evalIteration),
+		scoring.ExtractHookOutcomesSignal(iterDir, EvalIteration),
+		scoring.ExtractHumanLabelSignals(iterDir, EvalIteration),
 	)
 }
 
@@ -252,7 +320,7 @@ func evalObjectives() scoring.IterationObjectives {
 // scoring's transcript backfill applies. With no telemetry the
 // token-efficiency signal is absent and renormalizes away.
 func tokenSignals(tokens *scoring.TokenUsage) scoring.BackfillSignals {
-	bf := scoring.BackfillSignals{Iteration: evalIteration}
+	bf := scoring.BackfillSignals{Iteration: EvalIteration}
 	if tokens == nil {
 		bf.TokenEfficiency = scoring.AbsentSignal("eval run captured no token telemetry")
 		return bf

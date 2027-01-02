@@ -102,8 +102,8 @@ func TestScoreRunHappyPath(t *testing.T) {
 		t.Errorf("RubricVersion = %q, want the production rubric %q (D4.4: no eval rubric fork)",
 			res.Score.RubricVersion, scoring.RubricVersion)
 	}
-	if res.Score.Iteration != evalIteration {
-		t.Errorf("Score.Iteration = %d, want %d (OQ2 1-shot)", res.Score.Iteration, evalIteration)
+	if res.Score.Iteration != EvalIteration {
+		t.Errorf("Score.Iteration = %d, want %d (OQ2 1-shot)", res.Score.Iteration, EvalIteration)
 	}
 	if res.Score.Value <= 0 || res.Score.Value > 1 {
 		t.Errorf("Score.Value = %v, want in (0, 1]", res.Score.Value)
@@ -179,9 +179,9 @@ func TestScoreRunScoreSidecarIsPersistedScore(t *testing.T) {
 	if err := yaml.Unmarshal(data, &ps); err != nil {
 		t.Fatalf("parse score sidecar: %v", err)
 	}
-	if ps.Iteration != evalIteration || !ps.Scored || ps.RubricVersion != scoring.RubricVersion {
+	if ps.Iteration != EvalIteration || !ps.Scored || ps.RubricVersion != scoring.RubricVersion {
 		t.Errorf("sidecar = {iter:%d scored:%t rubric:%q}, want {iter:%d scored:true rubric:%q}",
-			ps.Iteration, ps.Scored, ps.RubricVersion, evalIteration, scoring.RubricVersion)
+			ps.Iteration, ps.Scored, ps.RubricVersion, EvalIteration, scoring.RubricVersion)
 	}
 	if len(ps.Breakdown) == 0 {
 		t.Error("sidecar breakdown is empty, want one row per rubric signal")
@@ -239,7 +239,7 @@ func TestScoreRunScoresHumanLabelSidecar(t *testing.T) {
 	if err := os.MkdirAll(iterDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err := labels.Add(iterDir, evalIteration, labels.AddInput{
+	_, err := labels.Add(iterDir, EvalIteration, labels.AddInput{
 		Actor: "reviewer@example.com",
 		Role:  labels.RoleReviewer,
 		Structured: labels.Structured{

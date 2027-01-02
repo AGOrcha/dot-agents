@@ -75,11 +75,10 @@ func RunLs(cmd *cobra.Command, asJSON bool) error {
 	return runLs(cmd.OutOrStdout(), resolveRepoDir(flagString(cmd, repoDirFlagName)), asJSON)
 }
 
-// evalRunsRoot returns the eval runs root (<root>/.agents/eval/runs) by deriving
-// the parent of the store's canonical run dir, so the on-disk layout stays
-// single-sourced in the store package.
+// evalRunsRoot returns the eval runs root (<root>/.agents/eval/runs) from the
+// store, so the on-disk layout stays single-sourced in the store package.
 func evalRunsRoot(root string) string {
-	return filepath.Dir(store.RunDir(root, "_"))
+	return store.RunsRoot(root)
 }
 
 // runLs enumerates the eval runs root and renders each run's summary. A missing

@@ -24,22 +24,33 @@ and combination method — lives in the
 
 ## Overview
 
-A score is computed from the **iteration log** — the per-iteration records under
-`.agents/active/iteration-log/` (`iter-N.yaml`) plus their sidecars. `da score` has three
-subcommands:
+A score is computed from an **iteration log** — the per-iteration records (`iter-N.yaml`) plus
+their sidecars. A project owns two kinds of iteration log, and `da score` works on both
+without being handed a path:
+
+| Log | Location | Holds |
+|-----|----------|-------|
+| The active orchestration log | `.agents/active/iteration-log/` | every real work iteration |
+| One log per eval run | `.agents/eval/runs/<run-id>/iteration-log/` | exactly `iter-1` (an eval run is one 1-shot sample) |
+
+They are scored and reported as **separate groups**: an eval run never enters the active log's
+scores, sessions, totals or sidecars.
+
+`da score` has three subcommands:
 
 | Subcommand | Role |
 |------------|------|
-| `score run` | Score every iteration in the active log and **write** sidecars. |
-| `score iteration <N>` | Render (or `--recompute`) one iteration's persisted score. |
-| `score session <id>` | Render one session's persisted score. |
+| `score run` | Score every iteration log the project owns and **write** sidecars. |
+| `score iteration <N\|run-id>` | Render (or `--recompute`) one iteration's persisted score: `<N>` in the active log, `<run-id>` for an eval run. |
+| `score session <id>` | Render one session's persisted score, from whichever log holds it. |
 
 The lifecycle:
 
 ```
-da score run              # compute + persist all iter / session sidecars
-  → da score iteration N  # read back one iteration's breakdown
-  → da score session ID   # read back one session's roll-up
+da score run                    # compute + persist all iter / session sidecars
+  → da score iteration N        # read back one active-log iteration's breakdown
+  → da score iteration <run-id> # read back one eval run's breakdown
+  → da score session ID         # read back one session's roll-up
 ```
 
 Every persisted score records the **rubric version** it was computed under, so a later rubric
@@ -62,10 +73,15 @@ These sidecars live alongside the iteration records in the same log directory. `
 iteration` and `score session` read them back by default — fast, no git work, no transcript
 scan.
 
-### The iteration-log directory
+### Which log directories are used
 
-All three subcommands default to `.agents/active/iteration-log` and accept an
-`--iter-log-dir` override to point at a different log root:
+With no flags, all three subcommands work on the logs the **project** owns. The project root
+is the enclosing git worktree, so the commands resolve the same folders from any
+subdirectory — you never pass a path to score the project's own logs.
+
+`--iter-log-dir` narrows a subcommand to one folder. Its purpose is a log **outside** the
+project (an archived log, another checkout); pointing it at one of the project's own eval runs
+still scores that run as an eval run:
 
 ```
 --iter-log-dir <path>   Iteration-log directory (default: .agents/active/iteration-log)
@@ -90,34 +106,67 @@ from both Claude and Codex session logs.
 
 ### `da score run`
 
-Scores every iteration in the active log and writes the per-iteration and per-session sidecars,
-then prints a compact summary table.
+Scores every iteration log the project owns — the active log plus every eval run — and writes
+each group's per-iteration and per-session sidecars into **its own** log directory, then
+prints one compact summary table per group:
+
+```text
+Outcome scoring — rubric 3.0.0
+Iterations: 1   Sessions: 1   Source: /repo/.agents/active/iteration-log
+...
+--- eval run kg-go-impl-001-20260702T103000Z-4f2a9c11 ---
+Outcome scoring — rubric 3.0.0
+Iterations: 1   Sessions: 1   Source: /repo/.agents/eval/runs/kg-go-impl-001-.../iteration-log
+...
+```
+
+A damaged or half-written eval run is reported in its own group and skipped; the other groups
+are still scored.
 
 ```
 da score run
-da score run --iter-log-dir .agents/active/iteration-log
+da score run --iter-log-dir /archive/iteration-log   # one folder only
 da score run --transcript-dir ~/.claude/projects --transcript-dir ~/.codex/sessions
 da score run --no-write        # render the summary without writing sidecars
 da --json score run            # machine-readable per-iteration + per-session payload
 ```
 
+In `--json` mode the top-level `rubric_version` / `iterations` / `sessions` keys always
+describe a single log — the active one, or the `--iter-log-dir` folder. Eval runs are carried
+in their own `eval_runs` array (`run_id`, `iter_log_dir`, `iterations`, `sessions`, and
+`error` for a damaged run); the key is absent when the project has no eval runs.
+
 Flags:
 
 | Flag | Purpose |
 |------|---------|
-| `--iter-log-dir` | Iteration-log directory (default `.agents/active/iteration-log`). |
+| `--iter-log-dir` | Score this one folder instead of the project's logs. |
 | `--repo-dir` | Repository root for git topology (default: current working directory). |
 | `--transcript-dir` | Agent transcript root for token backfill (repeatable). |
 | `--no-write` | Render the summary without writing sidecars. |
 
-If the log directory holds no iterations, `score run` reports that and exits without writing.
+If a log directory holds no iterations, `score run` reports that for its group and writes
+nothing for it.
 
-### `da score iteration <N>`
+### `da score iteration <N|run-id>`
 
 Renders the persisted `iter-N.score.yaml` sidecar — the full per-signal breakdown. By default
-it reads the sidecar (no git work, no transcript scan). Pass `--recompute` to score iteration
-`N` fresh from the canonical `iter-N.yaml` + git topology + transcripts, rewrite the sidecar,
-and render it.
+it reads the sidecar (no git work, no transcript scan). Pass `--recompute` to score the
+iteration fresh from the canonical `iter-N.yaml` + git topology + transcripts, rewrite the
+sidecar, and render it.
+
+An **integer** always addresses the active log. An **eval run** is addressed by its run ID
+alone — never by a path. Every eval run holds an `iter-1`, so a bare number must not silently
+pick one:
+
+```
+da score iteration 12                                      # active log, iteration 12
+da score iteration kg-go-impl-001-20260702T103000Z-4f2a9c11  # that eval run's iter-1
+```
+
+`--recompute` on an eval run re-scores it through the eval scoring bridge, the same assembly
+the run was originally scored with, so an unchanged rubric reproduces the stored score exactly
+— a recompute never silently rewrites an eval score with production-only signals.
 
 ```
 da score iteration 12
@@ -130,7 +179,7 @@ Flags:
 
 | Flag | Purpose |
 |------|---------|
-| `--iter-log-dir` | Iteration-log directory. |
+| `--iter-log-dir` | Read this one folder instead of the project's logs (the argument must then be an integer). |
 | `--recompute` | Recompute from canonical inputs and rewrite the sidecar. |
 | `--repo-dir` | Repository root for git topology (used only with `--recompute`). |
 | `--transcript-dir` | Transcript root for token backfill (repeatable; used only with `--recompute`). |
@@ -141,14 +190,18 @@ If no sidecar exists for the iteration, the command points you at the fix:
 ### `da score session <session-id>`
 
 Renders the persisted `session-<id>.score.yaml` sidecar — the session-level score plus the
-per-iteration roll-up.
+per-iteration roll-up — from whichever of the project's logs holds it: the active log first,
+then each eval run. The rendered `Source:` line names the log the score came from, and a
+session id that exists in more than one log is listed under `Also present in:` rather than
+silently shadowed.
 
 ```
 da score session 2026-06-22-a1b2c3
 da --json score session 2026-06-22-a1b2c3
 ```
 
-A missing session sidecar produces the same `run da score run first` guidance.
+A session sidecar found in none of the logs produces the same `run da score run first`
+guidance.
 
 ---
 
@@ -221,12 +274,12 @@ Source: .agents/active/iteration-log/session-2026-06-22-a1b2c3.score.yaml
 
 Compute every score, then read back one iteration and one session.
 
-### 1. Score the active log
+### 1. Score the project's logs
 
 ```console
 $ da score run
 Outcome scoring — rubric 2.1.0
-Iterations: 3   Sessions: 1   Source: .agents/active/iteration-log
+Iterations: 3   Sessions: 1   Source: /repo/.agents/active/iteration-log
 
 ITER    TASK          SCORE      BAND                        DATE
 11      rd-config     0.760      good                        2026-06-20
@@ -236,8 +289,10 @@ ITER    TASK          SCORE      BAND                        DATE
 SESSION                                   SCORE      ITERS        BAND
 2026-06-22-a1b2c3                         0.788      3            good
 
-Wrote 3 iter sidecars + 1 session sidecars to .agents/active/iteration-log
+Wrote 3 iter sidecars + 1 session sidecars to /repo/.agents/active/iteration-log
 ```
+
+Each eval run under `.agents/eval/runs/` follows as its own `--- eval run <run-id> ---` block.
 
 ### 2. Read one iteration's breakdown
 
@@ -280,15 +335,15 @@ $ da --json score session 2026-06-22-a1b2c3
 
 | Command | Reads/writes sidecars | Network/git | Notes |
 |---------|-----------------------|-------------|-------|
-| `score run` | writes all (unless `--no-write`) | git topology + transcript scan | compact summary table |
-| `score iteration <N>` | reads `iter-N.score.yaml` (rewrites with `--recompute`) | only with `--recompute` | full per-signal breakdown |
+| `score run` | writes all (unless `--no-write`) | git topology + transcript scan | one summary table per log group |
+| `score iteration <N\|run-id>` | reads `iter-N.score.yaml` (rewrites with `--recompute`) | only with `--recompute` | full per-signal breakdown |
 | `score session <id>` | reads `session-<id>.score.yaml` | none | session roll-up |
 
 ### Common flags
 
 | Flag | Subcommands | Purpose |
 |------|-------------|---------|
-| `--iter-log-dir` | all | Iteration-log directory (default `.agents/active/iteration-log`). |
+| `--iter-log-dir` | all | Work on this one folder instead of the project's logs. |
 | `--repo-dir` | `run`, `iteration --recompute` | Repository root for git topology. |
 | `--transcript-dir` | `run`, `iteration --recompute` | Transcript root for token backfill (repeatable). |
 | `--no-write` | `run` | Render without writing sidecars. |

@@ -136,8 +136,11 @@ type scoreOutcome struct {
 	RubricVersion string  `yaml:"rubric_version,omitempty"`
 }
 
-// runsRoot returns the eval runs root for a repo root: <root>/.agents/eval/runs.
-func runsRoot(root string) string {
+// RunsRoot returns the eval runs root for a repo root: <root>/.agents/eval/runs.
+// It is the enumeration entry point for every consumer that walks the runs a
+// project owns (`da eval ls`, `da score run`), so the on-disk layout stays
+// single-sourced here.
+func RunsRoot(root string) string {
 	return filepath.Join(root, ".agents", "eval", "runs")
 }
 
@@ -148,7 +151,7 @@ func runsRoot(root string) string {
 // This path matches the default sandbox.Config.RunsRoot layout so the path the
 // sandbox provisions and the path the store writes are always the same.
 func RunDir(root, runID string) string {
-	return filepath.Join(runsRoot(root), runID)
+	return filepath.Join(RunsRoot(root), runID)
 }
 
 // WriteEvalRun persists the store-owned files of a completed eval run into the
@@ -213,7 +216,7 @@ func WriteEvalRun(run harness.EvalRun, root string) (Result, error) {
 
 // validateRun checks the structural invariants WriteEvalRun depends on.
 func validateRun(run harness.EvalRun, root string) error {
-	if err := validateRunID(run.RunID); err != nil {
+	if err := ValidateRunID(run.RunID); err != nil {
 		return err
 	}
 	if run.Spec == nil {
@@ -231,10 +234,12 @@ func validateRun(run harness.EvalRun, root string) error {
 	return nil
 }
 
-// validateRunID rejects a run ID that is empty or that does not name a single,
+// ValidateRunID rejects a run ID that is empty or that does not name a single,
 // separator-free path element — the guard that keeps a hostile or malformed run
-// ID from escaping the runs directory (e.g. "../../etc" or "a/b").
-func validateRunID(runID string) error {
+// ID from escaping the runs directory (e.g. "../../etc" or "a/b"). Every
+// consumer that turns an operator-supplied run ID into a path (the store's own
+// writes, `da score iteration <run-id>`) validates through this one rule.
+func ValidateRunID(runID string) error {
 	if strings.TrimSpace(runID) == "" {
 		return ErrEmptyRunID
 	}

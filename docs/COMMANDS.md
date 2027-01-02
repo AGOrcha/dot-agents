@@ -413,7 +413,7 @@ line-oriented sequence of `da` commands.
 | Command | Description |
 |---------|-------------|
 | `explain [topic]` | Explain da concepts |
-| `score run` | Compute and query agent-run outcome scores (`iteration <N>`, `session <id>` subcommands; see the [**Scoring guide**](SCORE_GUIDE.md)) |
+| `score run` | Compute and query agent-run outcome scores across the project's iteration logs (`iteration <N\|run-id>`, `session <id>` subcommands; see the [**Scoring guide**](SCORE_GUIDE.md)) |
 | `session stats` | Show usage statistics from each installed AI platform |
 | `--help` | Show help for any command |
 | `--version` | Show version |

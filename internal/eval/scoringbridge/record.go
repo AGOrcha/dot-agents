@@ -111,7 +111,7 @@ func buildEmitRecord(run EvalRun) emitRecord {
 
 	return emitRecord{
 		SchemaVersion: 2,
-		Iteration:     evalIteration,
+		Iteration:     EvalIteration,
 		Date:          finished.Format(dateLayout),
 		Wave:          run.RunID,
 		TaskID:        run.Spec.TaskID,

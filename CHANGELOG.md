@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BEHAVIOR CHANGE — `da score` works on every iteration log the project owns.** A project
+  keeps two kinds of log: the active orchestration log (`.agents/active/iteration-log`) and one
+  per eval run (`.agents/eval/runs/<run-id>/iteration-log`). Reaching an eval run used to
+  require `--iter-log-dir <path>`. Now `da score run` scores the active log **and** every eval
+  run, reported and persisted as separate groups (an eval run never enters the active log's
+  scores, sessions, totals or sidecars); `da score iteration <run-id>` addresses an eval run by
+  its run ID alone — a bare number still means the active log, since every eval run holds an
+  `iter-1`; and `da score session <id>` finds the session in whichever log holds it. A damaged
+  or half-written eval run is reported and skipped without costing the other runs their scores,
+  and a run ID that is not a plain directory name inside the runs root is refused. Re-scoring an
+  eval run now goes through the eval scoring bridge, so an unchanged rubric reproduces the
+  stored score instead of crediting the run with a `landed` signal for the base commit its
+  sandbox was provisioned at. `--iter-log-dir` is unchanged for folders outside the project, and
+  the single-log text and `--json` output keep their released shape (eval groups arrive in a new
+  `eval_runs` key, absent when the project has no eval runs).
+
+- **`da score` resolves its default log directory from the project root.** The default
+  `.agents/active/iteration-log` was resolved against the working directory, so the command
+  silently scored nothing when run from a subdirectory. It now resolves against the enclosing
+  git worktree, the same way `da workflow commit` and `da worktree` find the project.
+
 ### Fixed
 
 - **Reading a code graph written by `code-review-graph` no longer fails.** That tool adds columns of its own to `nodes` and `edges` (`signature`, `community_id`, `confidence`, `confidence_tier`) and leaves text columns NULL. The SQLite reader selected `*` and scanned into string fields, so every read of such a database — including the warm store, once a graph had been imported into it — failed with `sql: expected 18 destination arguments in Scan, not 16`. Node and edge reads now name their columns and tolerate NULLs, which fixes `da eval gen`/`da eval run`, `da kg bridge query`, and the graphstore MCP server against those databases. The Postgres reader gained the same NULL tolerance.

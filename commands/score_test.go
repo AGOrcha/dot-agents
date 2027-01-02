@@ -147,8 +147,11 @@ func TestScoreSessionMissingSidecar(t *testing.T) {
 // resolveIterLogDir prefers explicit values and falls back to the default,
 // matching how every score subcommand wires its --iter-log-dir flag.
 func TestResolveIterLogDirDefault(t *testing.T) {
-	if got := resolveIterLogDir(""); got != defaultIterLogDir {
-		t.Errorf("default = %q, want %q", got, defaultIterLogDir)
+	root := scoreTempRoot(t)
+	t.Chdir(root)
+	want := filepath.Join(root, defaultIterLogDir)
+	if got := resolveIterLogDir(""); got != want {
+		t.Errorf("default = %q, want %q", got, want)
 	}
 	if got := resolveIterLogDir("/custom/path"); got != "/custom/path" {
 		t.Errorf("explicit override = %q, want /custom/path", got)
