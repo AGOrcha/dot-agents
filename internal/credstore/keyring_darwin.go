@@ -41,11 +41,12 @@ var loginKeychain = func() string {
 	return path
 }
 
-// runSecurity runs security(1) and returns its stdout. A failure wraps the
-// *exec.ExitError and includes stderr.
-func runSecurity(args ...string) ([]byte, error) {
+// runSecurity runs security(1) with stdin and returns its stdout. A failure
+// wraps the *exec.ExitError and includes stderr.
+func runSecurity(stdin string, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
 	cmd := exec.Command(securityBin, args...)
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err == nil {
@@ -56,6 +57,23 @@ func runSecurity(args ...string) ([]byte, error) {
 		err = fmt.Errorf("%w; the keychain is locked for this session: log in at the Mac, or run `security unlock-keychain`", err)
 	}
 	return nil, err
+}
+
+// securityQuoter escapes what security(1) treats as special inside double quotes.
+var securityQuoter = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+// runSecurityPrivately runs one security(1) command through its interactive
+// mode, which reads the command from stdin. Any local process can read another's
+// arguments, so a command that carries a secret must go this way. The exit code
+// is the command's own.
+func runSecurityPrivately(args ...string) error {
+	var line strings.Builder
+	for _, arg := range args {
+		line.WriteString(`"` + securityQuoter.Replace(arg) + `" `)
+	}
+	line.WriteByte('\n')
+	_, err := runSecurity(line.String(), "-i")
+	return err
 }
 
 // securityExitCode returns the exit code carried by err, or 0 if it has none.
@@ -80,10 +98,10 @@ func NewOSKeyring() Keyring { return darwinKeyring{} }
 // Get searches the session's keychains, then the login keychain by path.
 func (darwinKeyring) Get(key string) ([]byte, error) {
 	args := []string{"find-generic-password", "-s", key, "-a", key, "-w"}
-	out, err := runSecurity(args...)
+	out, err := runSecurity("", args...)
 	if securityExitCode(err) == securityErrItemNotFound {
 		if path := loginKeychain(); path != "" {
-			out, err = runSecurity(append(args, path)...)
+			out, err = runSecurity("", append(args, path)...)
 		}
 	}
 	if securityExitCode(err) == securityErrItemNotFound {
@@ -106,17 +124,11 @@ func (darwinKeyring) Get(key string) ([]byte, error) {
 // Set writes to the session's default keychain, or to the login keychain by path
 // when the session has no writable default.
 func (darwinKeyring) Set(key string, secret []byte) error {
-	// Pass the hex-encoded secret via -w <value>. Passing via stdin would be
-	// preferable, but security(1) does not read stdin for add-generic-password;
-	// without -w it ignores stdin and stores an empty password. On macOS with
-	// SIP enabled, other processes cannot read the argv of a running process,
-	// and the value is hex-encoded (not plaintext), so the argv exposure is
-	// acceptable.
 	args := []string{"add-generic-password", "-U", "-s", key, "-a", key, "-w", hex.EncodeToString(secret)}
-	_, err := runSecurity(args...)
+	err := runSecurityPrivately(args...)
 	if err != nil {
 		if path := loginKeychain(); path != "" {
-			_, err = runSecurity(append(args, path)...)
+			err = runSecurityPrivately(append(args, path)...)
 		}
 	}
 	if err != nil {

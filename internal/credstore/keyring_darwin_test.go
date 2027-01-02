@@ -42,12 +42,13 @@ func useLoginKeychain(t *testing.T, path string) {
 	t.Cleanup(func() { loginKeychain = old })
 }
 
-// onlyNamed is a fake security(1) body that exits with otherwise unless the
-// last argument names the login keychain, where it runs named.
+// onlyNamed is a fake security(1) body that runs named when the command, given
+// as arguments or on stdin, names the login keychain, and otherwise if not.
 func onlyNamed(otherwise, named string) string {
-	return `for last; do :; done
-if [ "$last" != ` + testLoginKeychain + ` ]; then ` + otherwise + `; fi
-` + named
+	return `case "$* $(cat)" in
+*` + testLoginKeychain + `*) ` + named + ` ;;
+*) ` + otherwise + ` ;;
+esac`
 }
 
 // testLoginKeychain is the login keychain path onlyNamed recognizes.
@@ -178,6 +179,38 @@ func TestDarwinKeyring_Set_Success(t *testing.T) {
 	k := darwinKeyring{}
 	if err := k.Set("svc", []byte{0x01, 0x02}); err != nil {
 		t.Fatalf("Set: %v", err)
+	}
+}
+
+// Any local process can read another's arguments, so the secret must reach
+// security(1) on stdin only.
+func TestDarwinKeyring_SetKeepsSecretOutOfArguments(t *testing.T) {
+	dir := t.TempDir()
+	argsFile, stdinFile := filepath.Join(dir, "args"), filepath.Join(dir, "stdin")
+	// Failing both writes covers the session keychain and the login keychain.
+	useFakeSecurity(t, writeFakeSecurity(t, `echo "$*" >> '`+argsFile+`'; cat >> '`+stdinFile+`'; exit 1`))
+	useLoginKeychain(t, `/test/my "login".keychain-db`)
+
+	err := darwinKeyring{}.Set("svc", []byte{0xca, 0xfe})
+	if err == nil || strings.Contains(err.Error(), "cafe") {
+		t.Errorf("Set error = %v, want a failure that omits the secret", err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(args), "cafe") {
+		t.Errorf("secret visible in arguments: %q", args)
+	}
+	stdin, err := os.ReadFile(stdinFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(stdin), `"cafe"`); got != 2 {
+		t.Errorf("secret sent on stdin %d times, want 2: %q", got, stdin)
+	}
+	if !strings.Contains(string(stdin), `"/test/my \"login\".keychain-db"`) {
+		t.Errorf("login keychain path not quoted: %q", stdin)
 	}
 }
 
