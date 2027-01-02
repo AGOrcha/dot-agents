@@ -1175,18 +1175,51 @@ func readPlanFileFromStateRef(projectPath, planID string) ([]byte, bool) {
 }
 
 // stateRefHead returns the commit refs/agents/state currently points at, or ""
-// when the ref does not yet exist (the first write). Uses gitOutput, which
-// yields "" on the expected non-zero exit for an absent ref.
+// when the ref does not yet exist (the first write).
+//
+// Resolved IN-PROCESS via go-git, like buildStateRefCommit above: this is the
+// hottest git read in the package — the commands/workflow suite alone took it
+// 478 times, more than a third of every `git` child the package spawned — and
+// a ref lookup is a loose-ref/packed-refs read that needs no subprocess. The
+// ref is machine-owned and only ever set to a commit by writeStateRefCAS, so
+// resolving the reference and loading that commit is exactly what
+// `rev-parse --verify --quiet <ref>^{commit}` reported. Every failure (no
+// repo, absent ref, missing object) maps to "" as the plumbing's non-zero
+// exit did.
 func stateRefHead(projectPath string) string {
-	return strings.TrimSpace(gitOutput(projectPath, gitSubcmdRevParse, "--verify", "--quiet", stateRefName+"^{commit}"))
+	repo, err := openStateRefRepo(projectPath)
+	if err != nil {
+		return ""
+	}
+	ref, err := repo.Reference(plumbing.ReferenceName(stateRefName), true)
+	if err != nil {
+		return ""
+	}
+	commit, err := repo.CommitObject(ref.Hash())
+	if err != nil {
+		return ""
+	}
+	return commit.Hash.String()
 }
 
 // stateRefCommitTree returns the tree OID of commit, or "" when commit is absent
-// or invalid (gitOutput yields "" on the expected non-zero exit). Used by the
-// CAS idempotency guard to detect a no-op write whose tree already matches the
-// ref, so a redundant mirror produces no new commit.
+// or invalid. Used by the CAS idempotency guard to detect a no-op write whose
+// tree already matches the ref, so a redundant mirror produces no new commit.
+//
+// In-process for the same reason as stateRefHead, and reading the commit's
+// TreeHash field rather than materializing the tree: the guard only compares
+// OIDs. Matches `rev-parse --verify --quiet <commit>^{tree}`, including its ""
+// for an empty, malformed, or unknown commit.
 func stateRefCommitTree(projectPath, commit string) string {
-	return strings.TrimSpace(gitOutput(projectPath, gitSubcmdRevParse, "--verify", "--quiet", commit+"^{tree}"))
+	repo, err := openStateRefRepo(projectPath)
+	if err != nil {
+		return ""
+	}
+	c, err := repo.CommitObject(plumbing.NewHash(commit))
+	if err != nil {
+		return ""
+	}
+	return c.TreeHash.String()
 }
 
 // buildStateRefCommit builds (but does not install) a commit that carries files
