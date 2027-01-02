@@ -256,7 +256,7 @@ func commCall(t *testing.T, engine *Engine, name string, arguments map[string]an
 }
 
 // commWant asserts the named fields of a payload, leaving the rest alone.
-func commWant(t *testing.T, got map[string]any, want map[string]any) {
+func commWant(t *testing.T, got, want map[string]any) {
 	t.Helper()
 	for _, key := range commKeyUnion(want, nil) {
 		if diff := commDiff(key, got[key], want[key]); diff != "" {
@@ -267,7 +267,7 @@ func commWant(t *testing.T, got map[string]any, want map[string]any) {
 
 // commAssertCase binds the recorded arguments through the release's own schema,
 // runs the handler, and compares the WHOLE payload.
-func commAssertCase(t *testing.T, engine *Engine, f commFixture, baseline commFixture) {
+func commAssertCase(t *testing.T, engine *Engine, f, baseline commFixture) {
 	t.Helper()
 
 	tool, ok := crgrelease.Lookup(f.Tool)

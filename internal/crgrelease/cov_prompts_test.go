@@ -325,7 +325,7 @@ func covPromptMessages(texts []string) []PromptMessage {
 // exercise the default-recovery alignment. The published release has no
 // multi-argument prompt, so partial argument supply cannot be driven from the
 // fixture alone.
-func covPromptSynthetic(args []string, template, defaults []string) Prompt {
+func covPromptSynthetic(args, template, defaults []string) Prompt {
 	declared := make([]PromptArgument, 0, len(args))
 	for _, name := range args {
 		declared = append(declared, PromptArgument{Name: name})

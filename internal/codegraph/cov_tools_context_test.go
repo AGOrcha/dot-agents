@@ -453,7 +453,7 @@ func TestCovCtxLanguageGapNoteRequiresALanguage(t *testing.T) {
 	if got := LanguageGapNote("", ImpactGapPattern); got != "" {
 		t.Fatalf("an unknown language claimed the gap note %q", got)
 	}
-	if got := LanguageGapNote("php", ImpactGapPattern); got == "" {
+	if LanguageGapNote("php", ImpactGapPattern) == "" {
 		t.Fatal("php's import gap applies to the impact radius, got no note")
 	}
 }

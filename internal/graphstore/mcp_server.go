@@ -268,7 +268,7 @@ func buildRPCResponse(id, result json.RawMessage, rpcErr error) rpcResponse {
 	return resp
 }
 
-func (s *MCPServer) dispatch(method string, _ json.RawMessage, params json.RawMessage) (json.RawMessage, error) {
+func (s *MCPServer) dispatch(method string, _, params json.RawMessage) (json.RawMessage, error) {
 	switch method {
 	case "initialize":
 		return s.handleInitialize()
