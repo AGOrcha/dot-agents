@@ -153,7 +153,12 @@ jobs:
   crg-behavior-gate:
     name: CRG behavior-preservation gate (§11.4 criterion 2, non-required status)
     runs-on: ubuntu-latest
-    needs: lint-workflows
+    # No `needs:` — #642 took lint-workflows off the critical path of the long
+    # jobs. This is the longest one, so gating ~17 minutes of corpus replay
+    # behind a ~10s pass/fail signal only bought a second round of runner
+    # scheduling; an actionlint failure still fails the run on its own.
+    permissions:
+      contents: read
     continue-on-error: true
     # Two isolated worktrees and two full release builds per pinned task —
     # one for the recording pass, one for the comparison pass — plus a
