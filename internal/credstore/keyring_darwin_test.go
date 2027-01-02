@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -31,6 +32,85 @@ func useFakeSecurity(t *testing.T, bin string) {
 	old := securityBin
 	securityBin = bin
 	t.Cleanup(func() { securityBin = old })
+}
+
+// useLoginKeychain swaps the login keychain path for the duration of the test.
+func useLoginKeychain(t *testing.T, path string) {
+	t.Helper()
+	old := loginKeychain
+	loginKeychain = func() string { return path }
+	t.Cleanup(func() { loginKeychain = old })
+}
+
+// onlyNamed is a fake security(1) body that exits with otherwise unless the
+// last argument names the login keychain, where it runs named.
+func onlyNamed(otherwise, named string) string {
+	return `for last; do :; done
+if [ "$last" != /test/login.keychain-db ]; then ` + otherwise + `; fi
+` + named
+}
+
+func TestDarwinKeyring_LoginKeychainFallback(t *testing.T) {
+	const login = "/test/login.keychain-db"
+	tests := []struct {
+		name, script, path string
+		wantGet            string
+		wantGetErr         error
+		wantErrText        string
+		wantSetErr         bool
+	}{
+		{name: "session does not search the login keychain", script: onlyNamed("exit 44", "echo cafe"), path: login, wantGet: "\xca\xfe"},
+		{name: "session keychain wins", script: onlyNamed("echo cafe; exit 0", "echo beef"), path: login, wantGet: "\xca\xfe"},
+		{name: "absent from both", script: "exit 44", path: login, wantGetErr: ErrKeyNotFound, wantSetErr: true},
+		{name: "no login keychain", script: "exit 44", path: "", wantGetErr: ErrKeyNotFound, wantSetErr: true},
+		{name: "login keychain locked", script: onlyNamed("exit 44", "exit 36"), path: login, wantErrText: "security unlock-keychain", wantSetErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useFakeSecurity(t, writeFakeSecurity(t, tt.script))
+			useLoginKeychain(t, tt.path)
+
+			got, err := darwinKeyring{}.Get("svc")
+			if string(got) != tt.wantGet {
+				t.Errorf("Get = %x, want %x", got, tt.wantGet)
+			}
+			if tt.wantGetErr != nil && !errors.Is(err, tt.wantGetErr) {
+				t.Errorf("Get error = %v, want %v", err, tt.wantGetErr)
+			}
+			if tt.wantErrText != "" {
+				// A locked keychain must never look like a missing key: the store
+				// would treat that as a first run.
+				if err == nil || errors.Is(err, ErrKeyNotFound) || !strings.Contains(err.Error(), tt.wantErrText) {
+					t.Errorf("Get error = %v, want one containing %q", err, tt.wantErrText)
+				}
+			}
+			if err := (darwinKeyring{}).Set("svc", []byte{1}); (err != nil) != tt.wantSetErr {
+				t.Errorf("Set error = %v, want error %v", err, tt.wantSetErr)
+			}
+		})
+	}
+}
+
+func TestLoginKeychainRequiresFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got := loginKeychain(); got != "" {
+		t.Errorf("loginKeychain = %q, want none", got)
+	}
+	want := filepath.Join(home, "Library", "Keychains", "login.keychain-db")
+	if err := os.MkdirAll(filepath.Dir(want), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loginKeychain(); got != want {
+		t.Errorf("loginKeychain = %q, want %q", got, want)
+	}
+	t.Setenv("HOME", "")
+	if got := loginKeychain(); got != "" {
+		t.Errorf("loginKeychain without HOME = %q, want none", got)
+	}
 }
 
 func TestNewOSKeyring_NonNil(t *testing.T) {
@@ -110,11 +190,11 @@ func TestDarwinKeyringRoundTrip(t *testing.T) {
 	want := []byte{0xca, 0xfe, 0xba, 0xbe, 0x01, 0x02, 0x03, 0x04}
 	k := darwinKeyring{}
 	t.Cleanup(func() {
-		exec.Command(securityBin,
-			"delete-generic-password",
-			"-s", svc,
-			"-a", svc,
-		).Run() //nolint:errcheck — cleanup best-effort
+		args := []string{"delete-generic-password", "-s", svc, "-a", svc}
+		exec.Command(securityBin, args...).Run() //nolint:errcheck — cleanup best-effort
+		if path := loginKeychain(); path != "" {
+			exec.Command(securityBin, append(args, path)...).Run() //nolint:errcheck — cleanup best-effort
+		}
 	})
 	if err := k.Set(svc, want); err != nil {
 		// A locked / unwritable login keychain (a machine that slept and re-locked,
