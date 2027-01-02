@@ -224,7 +224,7 @@ func runReserializedCase(t *testing.T, c mcpRenderCase) {
 	if err := c.project(t, agentsHome, repo, inactiveSelection); err != nil {
 		t.Fatalf("%s MCP projection: %v", c.name, err)
 	}
-	if got := mustReadFileT(t, filepath.Join(repo, c.dest)); got == mcpUnrenderableSource {
+	if mustReadFileT(t, filepath.Join(repo, c.dest)) == mcpUnrenderableSource {
 		t.Fatalf("%s: two contributing scopes must re-serialize, got the source bytes", c.name)
 	}
 }
