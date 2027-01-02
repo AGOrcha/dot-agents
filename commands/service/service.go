@@ -33,8 +33,9 @@ import (
 var activeDirParts = []string{".agents", "active"}
 
 // iterLogDirName is the iteration-log directory name under the active dir —
-// the same location `da score` defaults to, so a service started with no
-// flags watches the log the rest of the CLI writes.
+// the same location `da score` defaults to, so the service watches the log
+// the rest of the CLI writes. It always follows --repo-dir: scoring one
+// project's iterations against another's git history is never meaningful.
 const iterLogDirName = "iteration-log"
 
 // pidFileName is the default pidfile name, placed beside the control socket

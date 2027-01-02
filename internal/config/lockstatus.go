@@ -132,7 +132,9 @@ func (r LockDriftResult) Problems() []LockUnitDrift {
 //
 // Drift dimensions reported:
 //   - a declared unit absent from the lock (missing-from-lock),
-//   - a locked unit no longer declared (extra-in-lock).
+//   - a locked unit no longer declared (extra-in-lock) — only for units a
+//     manifest can declare; resolver-derived units (kind:profile) and
+//     transitively-pulled layers are not drift.
 //
 // A manifest with no declared units yields HasDeclaredUnits=false and an empty
 // Units slice. A missing manifest surfaces as the LoadAgentsRC error; a missing
@@ -174,7 +176,14 @@ func LockDrift(projectPath string) (LockDriftResult, error) {
 	}
 
 	for ref, entry := range lockedByRef {
-		if declared[ref] {
+		// Only a unit a manifest can actually declare (layer/artifact, not
+		// transitively pulled) can be "no longer declared" — the resolver DERIVES
+		// kind:profile units (stage/execution profiles) and folds them into the
+		// same lock section, so reporting them here flags every project that uses
+		// profiles as permanently drifted against a manifest key that never
+		// existed. Same declarable-set rule the staleness declared-set comparison
+		// applies.
+		if declared[ref] || !declarableLockedUnit(entry) {
 			continue
 		}
 		res.Units = append(res.Units, LockUnitDrift{

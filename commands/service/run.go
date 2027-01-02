@@ -34,7 +34,6 @@ var taskEnum = cmdutil.EnumSpec{
 type runFlags struct {
 	common          commonFlags
 	addr            string
-	iterLogDir      string
 	rescoreInterval time.Duration
 	enabledTasks    []string
 	detach          bool
@@ -75,8 +74,6 @@ func newRunCmd(deps Deps) *cobra.Command {
 	bindCommonFlags(cmd, &f.common)
 	cmd.Flags().StringVar(&f.addr, "addr", svc.DefaultHTTPAddr,
 		"Bind address of the HTTP edge; non-loopback exposes it beyond this machine")
-	cmd.Flags().StringVar(&f.iterLogDir, "iter-log-dir", "",
-		"Iteration-log directory the ingester watches (default: <repo-dir>/.agents/active/"+iterLogDirName+")")
 	cmd.Flags().DurationVar(&f.rescoreInterval, "rescore-interval", 0,
 		"How often the rescorer checks for a rubric-version bump (default: the task's own interval)")
 	cmd.Flags().StringArrayVar(&f.enabledTasks, taskEnum.Name, nil, taskEnum.UsageString())
@@ -112,7 +109,7 @@ func (d Deps) runRun(cmd *cobra.Command, f runFlags) error {
 	cfg := svc.Config{
 		ControlSocket:   p.controlSocket,
 		HTTPAddr:        f.addr,
-		IterLogDir:      orDefault(f.iterLogDir, p.iterLogDir),
+		IterLogDir:      p.iterLogDir,
 		RepoDir:         p.repoDir,
 		RescoreInterval: f.rescoreInterval,
 		EnabledTasks:    f.enabledTasks,
@@ -261,7 +258,6 @@ func childArgs(cfg svc.Config, p paths) []string {
 		"service", "run",
 		"--" + controlSocketFlag, cfg.ControlSocket,
 		"--addr", cfg.HTTPAddr,
-		"--iter-log-dir", cfg.IterLogDir,
 		"--" + repoDirFlag, cfg.RepoDir,
 		"--" + pidFileFlag, p.pidFile,
 	}

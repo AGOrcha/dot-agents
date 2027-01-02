@@ -85,10 +85,41 @@ func fixtureReader() *fakeReader {
 	return r
 }
 
-// fixtureOpenReader is an openReader seam that hands back the fixture reader with
-// no closer (the reader owns no resources).
-func fixtureOpenReader() (graphstore.CodeGraphReader, func() error, error) {
+// fixtureOpenReader is an openReader seam that hands back the fixture reader
+// with no closer (the reader owns no resources). It also materialises the
+// fixture's foo/foo.go under root, because seed selection only considers
+// symbols whose file exists in the repository being evaluated — exactly what a
+// real repository's own code graph describes.
+func fixtureOpenReader(root string) (graphstore.CodeGraphReader, func() error, error) {
+	if err := os.MkdirAll(filepath.Join(root, "foo"), 0o755); err != nil {
+		return nil, nil, err
+	}
+	if err := os.WriteFile(filepath.Join(root, "foo", "foo.go"), []byte("package foo\n"), 0o600); err != nil {
+		return nil, nil, err
+	}
 	return fixtureReader(), nil, nil
+}
+
+// fixtureRepo returns a throwaway repository root holding the fixture's
+// foo/foo.go, so a registry built directly over fixtureReader can resolve its
+// seed.
+func fixtureRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if _, _, err := fixtureOpenReader(root); err != nil {
+		t.Fatalf("materialise fixture repo: %v", err)
+	}
+	return root
+}
+
+// useFixtureGraph points the eval commands at the fixture code graph and makes
+// the working directory a throwaway repository, so a command that resolves its
+// repository from the working directory (`eval gen`) is scoped to that temp
+// root rather than the checkout the test itself runs in.
+func useFixtureGraph(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	swapOpenReader(t, fixtureOpenReader)
 }
 
 // ---- scripted sandbox / verifier --------------------------------------------
@@ -185,18 +216,18 @@ func validSpec() *evalcore.TaskSpec {
 
 // ---- seam swap helpers ------------------------------------------------------
 
-func swapOpenReader(t *testing.T, fn func() (graphstore.CodeGraphReader, func() error, error)) {
+func swapOpenReader(t *testing.T, fn func(string) (graphstore.CodeGraphReader, func() error, error)) {
 	t.Helper()
 	prev := openReader
 	openReader = fn
 	t.Cleanup(func() { openReader = prev })
 }
 
-func swapOpenWarmStore(t *testing.T, fn func(string) (*graphstore.SQLiteStore, error)) {
+func swapOpenRepoStore(t *testing.T, fn func(string) (*graphstore.SQLiteStore, error)) {
 	t.Helper()
-	prev := openWarmStore
-	openWarmStore = fn
-	t.Cleanup(func() { openWarmStore = prev })
+	prev := openRepoStore
+	openRepoStore = fn
+	t.Cleanup(func() { openRepoStore = prev })
 }
 
 func swapSandbox(t *testing.T, fn func(sandbox.Config) (sandbox.Sandbox, error)) {

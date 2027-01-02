@@ -70,16 +70,34 @@ func mustQuerier(t *testing.T) *kgquery.Querier {
 
 func newGen(t *testing.T) *gencore.Generator {
 	t.Helper()
-	g, err := gencore.New(mustQuerier(t), Profile)
+	g, err := gencore.New(mustQuerier(t), Profile, repoWith(t, "pkg/foo/foo.go"))
 	if err != nil {
 		t.Fatalf("gencore.New: %v", err)
 	}
 	return g
 }
 
+// repoWith creates a throwaway repository root holding every named file. Seed
+// selection only considers symbols whose file exists in the repository under
+// evaluation, so a fixture's file has to be real for its node to be eligible.
+func repoWith(t *testing.T, files ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, f := range files {
+		p := filepath.Join(root, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir for %s: %v", f, err)
+		}
+		if err := os.WriteFile(p, []byte("package x\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", f, err)
+		}
+	}
+	return root
+}
+
 func TestProfile_Registers(t *testing.T) {
 	r := eval.NewRegistry()
-	if err := gencore.Register(r, mustQuerier(t), Profile); err != nil {
+	if err := gencore.Register(r, mustQuerier(t), Profile, t.TempDir()); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	if _, ok := r.Lookup(eval.LanguageGo); !ok {
@@ -197,35 +215,29 @@ var _ graphstore.CodeGraphReader = crgReader{}
 // TestGenerate_GoNormalizesAbsoluteCRGPaths is the release-blocker reproduction
 // against the REAL Go profile: with code-review-graph data (absolute paths +
 // "file::name" symbols) the pre-fix generator emitted `go build .//<abs>/...`
-// and a "<abs>::Bar" symbol. This drives the production path (gencore.New →
-// resolveRepoRoot → os.Getwd, pinned via t.Chdir) and asserts the emitted spec
-// is a well-formed repo-relative Go package pattern with a clean symbol and no
-// absolute path anywhere.
+// and a "<abs>::Bar" symbol. It asserts the emitted spec is a well-formed
+// repo-relative Go package pattern with a clean symbol and no absolute path
+// anywhere.
 func TestGenerate_GoNormalizesAbsoluteCRGPaths(t *testing.T) {
-	spec, absFile, wd := genGoCRGSpec(t)
+	spec, absFile, root := genGoCRGSpec(t)
 	assertGoVerificationRelative(t, spec)
 	assertGoArtifactAndPrompt(t, spec)
-	assertNoAbsoluteMarkers(t, spec, absFile, wd)
+	assertNoAbsoluteMarkers(t, spec, absFile, root)
 }
 
-// genGoCRGSpec drives the production gen path (gencore.New → resolveRepoRoot →
-// os.Getwd, pinned via t.Chdir) over a code-review-graph seed (absolute path +
-// "file::name") and returns the emitted spec plus the seed's absolute file path
-// and the resolved working dir, so callers can assert neither survives.
+// genGoCRGSpec drives the production gen path over a code-review-graph seed
+// (absolute path + "file::name") and returns the emitted spec plus the seed's
+// absolute file path and the repository root, so callers can assert neither
+// survives.
 func genGoCRGSpec(t *testing.T) (*eval.TaskSpec, string, string) {
 	t.Helper()
-	repoRoot := t.TempDir()
-	t.Chdir(repoRoot)
-	wd, err := os.Getwd() // canonical root gencore.New resolves; may differ from repoRoot via symlinks
-	if err != nil {
-		t.Fatalf("Getwd: %v", err)
-	}
-	absFile := filepath.Join(wd, "internal", "eval", "foo.go")
+	root := repoWith(t, "internal/eval/foo.go")
+	absFile := filepath.Join(root, "internal", "eval", "foo.go")
 	q, err := kgquery.New(crgReader{absFile: absFile, qn: absFile + "::Bar"})
 	if err != nil {
 		t.Fatalf("kgquery.New: %v", err)
 	}
-	g, err := gencore.New(q, Profile)
+	g, err := gencore.New(q, Profile, root)
 	if err != nil {
 		t.Fatalf("gencore.New: %v", err)
 	}
@@ -233,7 +245,7 @@ func genGoCRGSpec(t *testing.T) (*eval.TaskSpec, string, string) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	return spec, absFile, wd
+	return spec, absFile, root
 }
 
 // assertGoVerificationRelative asserts both verification commands carry the

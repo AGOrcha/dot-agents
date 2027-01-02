@@ -140,7 +140,7 @@ func runEvalCommand(ctx context.Context, out io.Writer, opts runOptions, asJSON,
 // it does is generate/load the TaskSpec, which is itself read-only (the same
 // stage `da eval gen` performs) and is what makes the preview concrete.
 func previewEvalRun(ctx context.Context, out io.Writer, root string, opts runOptions, asJSON bool) error {
-	spec, err := resolveTaskSpec(ctx, opts)
+	spec, err := resolveTaskSpec(ctx, root, opts)
 	if err != nil {
 		return err
 	}
@@ -152,8 +152,8 @@ func previewEvalRun(ctx context.Context, out io.Writer, root string, opts runOpt
 // and releases any opened graph reader before returning. It mirrors the
 // harness's stage-1 generate, lifted out so the dry-run preview can show the
 // resolved task without assembling (or running) the rest of the pipeline.
-func resolveTaskSpec(ctx context.Context, opts runOptions) (*evalcore.TaskSpec, error) {
-	reg, lang, closeFn, err := resolveGenerators(opts)
+func resolveTaskSpec(ctx context.Context, root string, opts runOptions) (*evalcore.TaskSpec, error) {
+	reg, lang, closeFn, err := resolveGenerators(root, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func resolveTaskSpec(ctx context.Context, opts runOptions) (*evalcore.TaskSpec, 
 // reader closer (nil in --task mode, which opens no graph). Every early-exit
 // releases the reader so a partial wiring never leaks the graph handle.
 func buildHarness(root string, opts runOptions) (*harness.Harness, evalcore.Language, func() error, error) {
-	reg, lang, closeFn, err := resolveGenerators(opts)
+	reg, lang, closeFn, err := resolveGenerators(root, opts)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -232,7 +232,7 @@ func pruneStaleSandbox(sb sandbox.Sandbox) {
 // single fixed generator that replays the loaded spec (the harness always
 // generates through its registry, so a caller-supplied spec is delivered this
 // way); otherwise it opens the KG registry for the requested language.
-func resolveGenerators(opts runOptions) (*evalcore.Registry, evalcore.Language, func() error, error) {
+func resolveGenerators(root string, opts runOptions) (*evalcore.Registry, evalcore.Language, func() error, error) {
 	if opts.task != "" {
 		reg, lang, err := fixedRegistry(opts)
 		return reg, lang, nil, err
@@ -244,7 +244,7 @@ func resolveGenerators(opts runOptions) (*evalcore.Registry, evalcore.Language, 
 	// Difficulty is validated up front in runEvalCommand (the single command
 	// entry) so both the --task replay and this generate path reject a malformed
 	// band — it is not re-checked here.
-	reg, closeFn, err := kgRegistry()
+	reg, closeFn, err := kgRegistry(root)
 	return reg, lang, closeFn, err
 }
 

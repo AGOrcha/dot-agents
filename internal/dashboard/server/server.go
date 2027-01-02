@@ -243,6 +243,8 @@ func (s *Server) Start() error {
 	if err != nil {
 		return fmt.Errorf("dashboard/server: listen %s: %w", s.addr, err)
 	}
+	// Anyone who sees the resolved address may rely on serveErr, so set it first.
+	s.serveErr = make(chan error, 1)
 	s.mu.Lock()
 	s.addr = ln.Addr().String()
 	s.mu.Unlock()
@@ -252,7 +254,6 @@ func (s *Server) Start() error {
 		return fmt.Errorf("dashboard/server: start watcher: %w", err)
 	}
 
-	s.serveErr = make(chan error, 1)
 	go func() {
 		serveErr := s.httpSrv.Serve(ln)
 		if errors.Is(serveErr, http.ErrServerClosed) {
