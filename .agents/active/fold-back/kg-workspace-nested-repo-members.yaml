@@ -1,0 +1,8 @@
+schema_version: 1
+id: kg-workspace-nested-repo-members
+plan_id: graph-backend-adapter-contract
+task_id: t6-bridge-decommission
+observation: 'Nested plain-repo pickup landed in #557: workspace enumeration now discovers plain nested checkouts (RootKindNestedRepo) alongside index gitlinks, with identical ::-scoping, per-root counts and readiness downgrade. Still open and owned by the scoped-KG / workspace-member work (spec workspace-member-aggregation, #556): members:-driven KG aggregation from .agentsrc.json, and non-git workspace roots (a root that is not itself a git checkout is still rejected by enumeration).'
+classification: small
+routed_to: task_note:graph-backend-adapter-contract/t6-bridge-decommission
+created_at: "2027-01-02T07:04:34Z"
