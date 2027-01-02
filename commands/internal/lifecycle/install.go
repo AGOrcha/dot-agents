@@ -283,18 +283,27 @@ func ensureInstallResolved(projectPath string) (*config.EnsureResult, error) {
 }
 
 // hydrateInstallPackages runs pass 2 (H9/H13) after pass-1 config resolution
-// and before any platform projection reads the store. Skipped under dry-run
-// (ensureRes is nil). Returns the resolved unit set plus `participated` — true
-// whenever pass-2 ran (packages declared OR artifact units still locked from a
-// prior install), which the caller uses to decide whether projection must go
-// through the CAS-aware one-to-zero-prune path even for an empty set (review
-// #4). Only false when the project has never used packages (D6 no-op).
+// and before any platform projection reads the store. Returns the resolved
+// unit set plus `participated` — true whenever pass-2 ran (packages declared
+// OR artifact units still locked from a prior install), which the caller uses
+// to decide whether projection must go through the CAS-aware
+// one-to-zero-prune path even for an empty set (review #4). Only false when
+// the project has never used packages (D6 no-op).
+//
+// Under dry-run (ensureRes is nil — no fetch, no lock write) the unit set is
+// reconstructed read-only from the lock by PreviewPackagesUnits, so the
+// projection preview carries the same wanted set the real run would project
+// and never reports a prune of a still-declared package.
 func hydrateInstallPackages(projectPath, projectName string, ensureRes *config.EnsureResult) ([]platform.ResolvedUnit, bool, error) {
+	// ensureInstallResolved returns a nil result for exactly one reason: a dry
+	// run, which performs no resolution and writes no lock.
 	if ensureRes == nil {
-		if Flags.DryRun {
-			ui.DryRun("materialize and lock resolved packages[] artifacts")
+		ui.DryRun("materialize and lock resolved packages[] artifacts")
+		units, participated, err := PreviewPackagesUnits(projectPath)
+		if err != nil {
+			return nil, false, fmt.Errorf("resolving packages: %w", err)
 		}
-		return nil, false, nil
+		return units, participated, nil
 	}
 	units, participated, err := HydratePackagesUnits(projectPath, projectName, ensureRes)
 	if err != nil {

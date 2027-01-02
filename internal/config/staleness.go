@@ -411,30 +411,32 @@ func declaredUnitRefs(rc AgentsRC) map[string]bool {
 func lockedUnitRefs(units map[string]LockedUnit) map[string]bool {
 	refs := make(map[string]bool, len(units))
 	for key, u := range units {
-		// Only layer (from `extends`) and artifact (from `packages`) units are
-		// DECLARED in the manifest, so only they belong in the declared-set
-		// comparison. Derived units the resolver folds into the lock — kind:profile
-		// (R2 stage profiles), project-set, descriptor — are never declared; counting
-		// them here permanently trips ReasonDeclaredSet (their ref is not in the
-		// manifest's declared set), forcing a re-resolve on EVERY run. That re-stamps
-		// fetched_at/last_checked_at on every unit and breaks the H9 frozen-no-op
-		// contract (a lock-clean re-install must not churn the lock).
-		if u.Kind != UnitKindLayer && u.Kind != UnitKindArtifact {
-			continue
-		}
-		// A transitively-pulled layer (config-transitive-layering: locked because
-		// ANOTHER layer's own extends named it, not because this project's
-		// manifest did) has no top-level declared identity either — the same
-		// false-positive shape as the derived-unit case just above. Counting it
-		// here trips ReasonDeclaredSet on every run for any project using
-		// transitive layering, even immediately after a clean `da config sync`
-		// (regression: config-verify-staleness-digest).
-		if u.Transitive {
+		// A non-declarable unit here permanently trips ReasonDeclaredSet (its ref
+		// is not in the manifest's declared set), forcing a re-resolve on EVERY
+		// run. That re-stamps fetched_at/last_checked_at on every unit and breaks
+		// the H9 frozen-no-op contract (a lock-clean re-install must not churn
+		// the lock).
+		if !declarableLockedUnit(u) {
 			continue
 		}
 		refs[declaredRefOf(key)] = true
 	}
 	return refs
+}
+
+// declarableLockedUnit reports whether a locked unit can ever appear in a
+// manifest's declared set, so a comparison against that set never treats it as
+// drift:
+//   - Only layer (from `extends`) and artifact (from `packages`) units are
+//     DECLARED. Units the resolver derives and folds into the lock — kind:profile
+//     (R2 stage/execution profiles), project-set, descriptor — are never declared,
+//     so counting them permanently trips the declared-set comparison.
+//   - A transitively-pulled layer (config-transitive-layering: locked because
+//     ANOTHER layer's own extends named it, not because this project's manifest
+//     did) has no top-level declared identity either — the same false-positive
+//     shape (regression: config-verify-staleness-digest).
+func declarableLockedUnit(u LockedUnit) bool {
+	return (u.Kind == UnitKindLayer || u.Kind == UnitKindArtifact) && !u.Transitive
 }
 
 // declaredRefOf returns the declared-ref prefix of a resolved lock key by

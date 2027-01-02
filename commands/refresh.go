@@ -507,14 +507,23 @@ func ensureLockFreshForRefresh(path string) *config.EnsureResult {
 }
 
 // hydrateRefreshPackages runs pass 2 (H9/H13) after pass-1 config resolution
-// and before shared-target projection. Skipped (nil, nil) whenever
-// ensureRes is nil (dry-run, manifest-less, or a pass-1 resolution failure —
-// refresh already warns on the latter and proceeds against the existing lock,
-// so pass-2 is a no-op rather than compounding the warning) or the effective
-// config declares no packages[] (HydratePackagesUnits).
+// and before shared-target projection. It is a no-op (nil, false) when the
+// effective config declares no packages[] (HydratePackagesUnits), or when
+// ensureRes is nil outside dry-run (manifest-less, or a pass-1 resolution
+// failure — refresh already warns on the latter and proceeds against the
+// existing lock, so pass-2 is a no-op rather than compounding the warning).
+//
+// Under dry-run ensureRes is always nil (no fetch, no lock write), so the
+// unit set is reconstructed read-only from the lock by PreviewPackagesUnits.
+// That keeps the declared packages in the projection preview's wanted set —
+// without them the preview reports a prune of every projected packages link
+// that the real refresh would never perform.
 func hydrateRefreshPackages(path, name string, ensureRes *config.EnsureResult) ([]platform.ResolvedUnit, bool, error) {
 	if ensureRes == nil {
-		return nil, false, nil
+		if !Flags.DryRun {
+			return nil, false, nil
+		}
+		return lifecycle.PreviewPackagesUnits(path)
 	}
 	return lifecycle.HydratePackagesUnits(path, name, ensureRes)
 }

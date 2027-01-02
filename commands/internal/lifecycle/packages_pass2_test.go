@@ -669,3 +669,287 @@ func commitArtifactLockPass1Mimic(lockPath string, layerUnit config.LockedUnit) 
 		return lf.SetSection(config.LockSectionUnits, merged)
 	})
 }
+
+// --- PreviewPackagesUnits: dry-run preview (no fetch, no lock write) ---------
+
+// packagesPreviewRef is the single packages ref the preview fixtures install.
+const packagesPreviewRef = "da-agc:skill/demo@1"
+
+// seedInstalledPackagesProject performs a REAL install of one packages skill
+// into a throwaway HOME and leaves the process cwd inside the project, so a
+// follow-up dry run previews against the same already-projected state a user
+// sees after `da install`. Returns the project directory.
+func seedInstalledPackagesProject(t *testing.T) string {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	seedClaudeInstalledSignalLifecycle(t, tmp)
+
+	agentsHome := filepath.Join(tmp, ".agents")
+	if err := os.MkdirAll(agentsHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTS_HOME", agentsHome)
+	if err := os.WriteFile(filepath.Join(agentsHome, "config.json"), []byte(`{"version":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srcRoot := newPackagesSourceTree(t, filepath.Join(tmp, "src"), "skill", "demo", "# demo skill\n")
+	// A locally authored sibling in the same bucket: without one the project's
+	// skills dirs hold nothing the plan wants, so the exact projection has no
+	// reason to scan them and the stale-target scan never reaches the package
+	// link at all. The reported prune only shows up alongside local content.
+	localSkill := filepath.Join(agentsHome, "skills", "global", "local")
+	if err := os.MkdirAll(localSkill, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localSkill, "SKILL.md"), []byte("# local skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	projDir := filepath.Join(tmp, "proj")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := &config.AgentsRC{
+		Version:  1,
+		Project:  "proj",
+		Skills:   []string{"local"},
+		Sources:  []config.Source{{Type: "local", ID: "da-agc", Path: srcRoot}},
+		Packages: []config.PackageRef{{Ref: packagesPreviewRef}},
+	}
+	if err := rc.Save(projDir); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(prev) })
+	if err := os.Chdir(projDir); err != nil {
+		t.Fatal(err)
+	}
+	saved := Flags
+	t.Cleanup(func() { Flags = saved })
+	Flags = GlobalFlags{Yes: true}
+	if err := RunInstall(false, StdInstallDeps{}); err != nil {
+		t.Fatalf("seed install: %v", err)
+	}
+	return projDir
+}
+
+// setPreviewManifestPackages rewrites the fixture project's manifest to declare
+// exactly refs (none when empty), leaving the lock untouched.
+func setPreviewManifestPackages(t *testing.T, projDir string, refs ...string) {
+	t.Helper()
+	rc, err := config.LoadAgentsRC(projDir)
+	if err != nil {
+		t.Fatalf("LoadAgentsRC: %v", err)
+	}
+	rc.Packages = pkgRefs(refs...)
+	if err := rc.Save(projDir); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+}
+
+// TestRunInstall_DryRunPreviewKeepsDeclaredPackages is the regression proof: a
+// dry run writes no lock, so pass-2 never runs and the projection preview used
+// to be built WITHOUT the packages units — reporting a "prune managed" line for
+// every still-declared packages link. The preview must report what the real run
+// does, which is to keep them.
+func TestRunInstall_DryRunPreviewKeepsDeclaredPackages(t *testing.T) {
+	projDir := seedInstalledPackagesProject(t)
+	projected := filepath.Join(projDir, ".claude", "skills", "demo")
+	if _, err := os.Lstat(projected); err != nil {
+		t.Fatalf("seed install did not project the package: %v", err)
+	}
+
+	Flags = GlobalFlags{Yes: true, DryRun: true}
+	var runErr error
+	out := captureDoctorOutput(t, func() { runErr = RunInstall(false, StdInstallDeps{}) })
+	if runErr != nil {
+		t.Fatalf("dry-run install: %v", runErr)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "prune managed") && strings.Contains(line, "demo") {
+			t.Fatalf("dry run previewed pruning a DECLARED package: %s", line)
+		}
+	}
+	if _, err := os.Lstat(projected); err != nil {
+		t.Fatalf("dry run must leave the projected package in place: %v", err)
+	}
+}
+
+func TestPreviewPackagesUnits_ReturnsDeclaredLockedUnits(t *testing.T) {
+	projDir := seedInstalledPackagesProject(t)
+
+	units, participated, err := PreviewPackagesUnits(projDir)
+	if err != nil || !participated {
+		t.Fatalf("expected a participating preview, got participated=%v err=%v", participated, err)
+	}
+	if len(units) != 1 {
+		t.Fatalf("expected exactly the declared+locked unit, got %d: %v", len(units), units)
+	}
+	lock, err := config.ReadUnits(projDir)
+	if err != nil {
+		t.Fatalf("ReadUnits: %v", err)
+	}
+	u := units[0]
+	if u.Family != "skills" || u.Name != "demo" || u.SourceID != "da-agc" {
+		t.Fatalf("preview unit identity = %+v, want skills/demo from da-agc", u)
+	}
+	if u.Digest != lock.Units[packagesPreviewRef].Digest {
+		t.Fatalf("preview digest %s, want the locked digest %s", u.Digest, lock.Units[packagesPreviewRef].Digest)
+	}
+	if want := config.ArtifactStorePath(config.AgentsHome(), "skills", u.Digest); u.CASPath != want {
+		t.Fatalf("preview CAS path = %s, want %s", u.CASPath, want)
+	}
+}
+
+// TestPreviewPackagesUnits_UndeclaredLockedRefStaysPruned proves the fix does
+// not blanket-suppress pruning: a ref the manifest no longer declares is left
+// out of the preview's wanted set, so the exact projection still reports (and
+// performs) its removal.
+func TestPreviewPackagesUnits_UndeclaredLockedRefStaysPruned(t *testing.T) {
+	projDir := seedInstalledPackagesProject(t)
+	setPreviewManifestPackages(t, projDir)
+
+	units, participated, err := PreviewPackagesUnits(projDir)
+	if err != nil || !participated {
+		t.Fatalf("expected a participating preview for the orphaned lock unit, got participated=%v err=%v", participated, err)
+	}
+	if len(units) != 0 {
+		t.Fatalf("expected an empty wanted set for an undeclared ref, got %v", units)
+	}
+}
+
+// TestPreviewPackagesUnits_UnlockedRefIsSkipped covers a newly declared ref
+// whose digest is only knowable after a fetch the dry run must not perform:
+// nothing is projected for it yet, so it contributes no preview unit.
+func TestPreviewPackagesUnits_UnlockedRefIsSkipped(t *testing.T) {
+	projDir := seedInstalledPackagesProject(t)
+	setPreviewManifestPackages(t, projDir, packagesPreviewRef, "da-agc:skill/fresh@1")
+
+	units, participated, err := PreviewPackagesUnits(projDir)
+	if err != nil || !participated {
+		t.Fatalf("expected a participating preview, got participated=%v err=%v", participated, err)
+	}
+	if len(units) != 1 || units[0].Name != "demo" {
+		t.Fatalf("expected only the locked ref previewed, got %v", units)
+	}
+}
+
+func TestPreviewPackagesUnits_NoManifestIsNoop(t *testing.T) {
+	units, participated, err := PreviewPackagesUnits(t.TempDir())
+	if err != nil || units != nil || participated {
+		t.Fatalf("expected a no-op for a manifest-less project, got units=%v participated=%v err=%v", units, participated, err)
+	}
+}
+
+func TestPreviewPackagesUnits_NoPackagesIsNoop(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("AGENTS_HOME", filepath.Join(tmp, ".agents"))
+	proj := filepath.Join(tmp, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := &config.AgentsRC{Version: 1, Project: "proj"}
+	if err := rc.Save(proj); err != nil {
+		t.Fatal(err)
+	}
+
+	units, participated, err := PreviewPackagesUnits(proj)
+	if err != nil || units != nil || participated {
+		t.Fatalf("expected a no-op (no packages, no artifact units), got units=%v participated=%v err=%v", units, participated, err)
+	}
+}
+
+func TestPreviewPackagesUnits_UnreadableLockErrors(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("AGENTS_HOME", filepath.Join(tmp, ".agents"))
+	proj := filepath.Join(tmp, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := &config.AgentsRC{Version: 1, Project: "proj"}
+	if err := rc.Save(proj); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.AgentsLockPath(proj), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := PreviewPackagesUnits(proj); err == nil {
+		t.Fatal("expected an unreadable lock to fail the preview rather than silently drop every packages unit")
+	}
+}
+
+func TestPreviewPackagesUnits_MalformedLockedRefErrors(t *testing.T) {
+	projDir := seedInstalledPackagesProject(t)
+	badRef := "da-agc:widget/thing@1"
+	setPreviewManifestPackages(t, projDir, badRef)
+	seedArtifactUnit(t, projDir, badRef)
+
+	_, participated, err := PreviewPackagesUnits(projDir)
+	if err == nil {
+		t.Fatal("expected an unsupported artifact family to fail the preview")
+	}
+	if !participated {
+		t.Fatal("expected participated=true so the caller skips projection rather than pruning with an empty set")
+	}
+}
+
+func TestLockedArtifactUnit_RejectsUnparsableRef(t *testing.T) {
+	if _, err := lockedArtifactUnit(t.TempDir(), "no-source-separator", "sha256:abc"); err == nil {
+		t.Fatal("expected a ref with no source id to be rejected")
+	}
+}
+
+// seedArtifactUnit records ref as a kind:artifact lock unit alongside whatever
+// the lock already holds.
+func seedArtifactUnit(t *testing.T, projDir, ref string) {
+	t.Helper()
+	err := agentslock.Update(config.AgentsLockPath(projDir), func(lf *agentslock.Lockfile) error {
+		units := map[string]config.LockedUnit{}
+		if _, err := lf.Section(config.LockSectionUnits, &units); err != nil {
+			return err
+		}
+		units[ref] = config.LockedUnit{Kind: config.UnitKindArtifact, Digest: "sha256:" + strings.Repeat("a", 64)}
+		return lf.SetSection(config.LockSectionUnits, units)
+	})
+	if err != nil {
+		t.Fatalf("seed artifact unit: %v", err)
+	}
+}
+
+func TestPreviewPackagesUnits_UnresolvableLayerErrors(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("AGENTS_HOME", filepath.Join(tmp, ".agents"))
+	proj := filepath.Join(tmp, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := &config.AgentsRC{Version: 1, Project: "proj", Extends: []config.LayerRef{{Ref: "ghost:base.json"}}}
+	if err := rc.Save(proj); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := PreviewPackagesUnits(proj); err == nil {
+		t.Fatal("expected an unresolvable extends layer to fail the preview rather than silently drop every packages unit")
+	}
+}
+
+// TestRunInstall_DryRunSurfacesPreviewFailure proves a dry run whose packages
+// preview cannot be built fails loudly instead of falling through to a
+// projection preview with an empty wanted set (which would report pruning every
+// installed package).
+func TestRunInstall_DryRunSurfacesPreviewFailure(t *testing.T) {
+	projDir := seedInstalledPackagesProject(t)
+	if err := os.WriteFile(config.AgentsLockPath(projDir), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	Flags = GlobalFlags{Yes: true, DryRun: true}
+	var runErr error
+	captureDoctorOutput(t, func() { runErr = RunInstall(false, StdInstallDeps{}) })
+	if runErr == nil {
+		t.Fatal("expected the dry run to surface the packages preview failure")
+	}
+}

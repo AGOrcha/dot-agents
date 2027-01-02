@@ -188,6 +188,30 @@ func TestLockDrift_ExtraInLock(t *testing.T) {
 	}
 }
 
+// TestLockDrift_DerivedUnitsAreNotDrift: the resolver DERIVES kind:profile
+// units (stage/execution profiles) from the manifest's own profile blocks and
+// folds them into the same lock section as declared units. They carry no
+// manifest ref, so reporting them as "no longer declared" flags every project
+// using profiles as permanently drifted. The same holds for a transitively
+// pulled layer, which another layer's extends named, not this manifest's.
+func TestLockDrift_DerivedUnitsAreNotDrift(t *testing.T) {
+	repo := t.TempDir()
+	writeManifest(t, repo, `{"extends":["acme:org/base.json"]}`)
+	seedUnits(t, repo, "sha256:in", map[string]LockedUnit{
+		"acme:org/base.json@a1":             {Kind: UnitKindLayer, Digest: "sha256:d1", FetchedAt: "t"},
+		"repo-local:stage-profile:executor": {Kind: UnitKindProfile, Digest: "sha256:p1", FetchedAt: "t"},
+		"acme:org/transitive.json@t1":       {Kind: UnitKindLayer, Digest: "sha256:t1", FetchedAt: "t", Transitive: true},
+	})
+
+	res, err := LockDrift(repo)
+	if err != nil {
+		t.Fatalf("LockDrift: %v", err)
+	}
+	if probs := res.Problems(); len(probs) != 0 {
+		t.Fatalf("expected no drift for resolver-derived and transitive units, got %+v", probs)
+	}
+}
+
 func TestLockDrift_MissingManifestErrors(t *testing.T) {
 	repo := t.TempDir()
 	// No .agentsrc.json at all.
