@@ -270,8 +270,11 @@ var cliHintRules = []cliHintRule{
 		"Check that the resource name exists in one of the `.agentsrc.json` sources.",
 		"Use `da install --strict` when you want missing resources to fail fast.",
 	}},
-	{"code graph not built", []string{
-		"Run `da kg build` then `da kg warm --include-code` to build the code graph the eval generator reads.",
+	{"no code graph at", []string{
+		"Run `da kg build` in the repository to build the code graph the eval generator reads.",
+	}},
+	{"code graph holds no", []string{
+		"Run `da kg build` (or `da kg update` after changes) in the repository so its code graph covers the files you are evaluating.",
 	}},
 	{"unknown command", []string{
 		"Run `da --help` to see available command families.",

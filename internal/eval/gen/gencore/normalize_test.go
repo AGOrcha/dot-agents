@@ -2,6 +2,7 @@ package gencore
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -29,9 +30,16 @@ func crgReaderFor(absFile string) *fakeReader {
 
 // crgFakeReader builds a code-review-graph fixture under repoRoot and returns it
 // with the seed's absolute file path so a test can assert that path never
-// survives into the emitted spec.
-func crgFakeReader(repoRoot string) (*fakeReader, string) {
+// survives into the emitted spec. The file is created so the seed is in scope.
+func crgFakeReader(t *testing.T, repoRoot string) (*fakeReader, string) {
+	t.Helper()
 	absFile := filepath.Join(repoRoot, "internal", "eval", "foo.go")
+	if err := os.MkdirAll(filepath.Dir(absFile), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(absFile, []byte("package x\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
 	return crgReaderFor(absFile), absFile
 }
 
@@ -42,10 +50,10 @@ func crgFakeReader(repoRoot string) (*fakeReader, string) {
 // absolute path glued into the package pattern and "<abs>::name" symbols.
 func TestGenerate_NormalizesAbsoluteCRGPaths(t *testing.T) {
 	repoRoot := t.TempDir()
-	f, absFile := crgFakeReader(repoRoot)
-	g, err := newForRoot(mustQuerier(t, f), testProfile, repoRoot)
+	f, absFile := crgFakeReader(t, repoRoot)
+	g, err := New(mustQuerier(t, f), testProfile, repoRoot)
 	if err != nil {
-		t.Fatalf("newForRoot: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	spec, err := g.Generate(context.Background(), eval.GenerateOptions{TemplateID: TemplateImplPureFn})
 	if err != nil {
@@ -80,9 +88,10 @@ func TestGenerate_NormalizesAbsoluteCRGPaths(t *testing.T) {
 // (repo-relative paths + "pkg.Symbol" names) is passed through untouched, so the
 // normalization is a no-op for the native ingestion path.
 func TestGenerate_RelativeNativePathsUnchanged(t *testing.T) {
-	g, err := newForRoot(mustQuerier(t, simpleFakeReader()), testProfile, t.TempDir())
+	f := simpleFakeReader()
+	g, err := New(mustQuerier(t, f), testProfile, repoFor(t, f))
 	if err != nil {
-		t.Fatalf("newForRoot: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	spec, err := g.Generate(context.Background(), eval.GenerateOptions{TemplateID: TemplateImplPureFn})
 	if err != nil {
@@ -99,25 +108,28 @@ func TestGenerate_RelativeNativePathsUnchanged(t *testing.T) {
 	}
 }
 
-// TestGenerate_AbsolutePathOutsideRepoFails proves the generator fails with a
-// clear error rather than emitting a spec that points outside the sandbox when
-// the KG's absolute path cannot be reduced to a path inside the repo root (e.g.
-// the KG was built for a different checkout).
+// TestGenerate_AbsolutePathOutsideRepoFails proves the generator refuses to
+// build a spec from a symbol of a different checkout — the graph holds real
+// files, but not files of the repository being evaluated — and says what to run
+// instead of emitting a task that points outside it.
 func TestGenerate_AbsolutePathOutsideRepoFails(t *testing.T) {
 	repoRoot := t.TempDir()
-	f, _ := crgFakeReader(repoRoot)
+	f, _ := crgFakeReader(t, repoRoot)
 	// Point the generator at a sibling root the abs paths are not under.
-	otherRoot := filepath.Join(filepath.Dir(repoRoot), "some-other-checkout")
-	g, err := newForRoot(mustQuerier(t, f), testProfile, otherRoot)
+	otherRoot := t.TempDir()
+	g, err := New(mustQuerier(t, f), testProfile, otherRoot)
 	if err != nil {
-		t.Fatalf("newForRoot: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	_, err = g.Generate(context.Background(), eval.GenerateOptions{})
 	if err == nil {
 		t.Fatal("expected an error when the seed path is outside the repo root")
 	}
-	if !strings.Contains(err.Error(), "outside the repository root") {
-		t.Errorf("error %q should explain the path is outside the repo root", err)
+	if !strings.Contains(err.Error(), "da kg build") {
+		t.Errorf("error %q should name the command that builds the graph", err)
+	}
+	if !strings.Contains(err.Error(), otherRoot) {
+		t.Errorf("error %q should name the repository it found no symbols for", err)
 	}
 	if !strings.Contains(err.Error(), testProfile.ErrPrefix) {
 		t.Errorf("error %q should carry the profile ErrPrefix", err)
@@ -125,17 +137,21 @@ func TestGenerate_AbsolutePathOutsideRepoFails(t *testing.T) {
 }
 
 // TestGenerate_WindowsAbsoluteCRGSeed proves OS-agnostic handling of a Windows
-// absolute CRG seed. On a non-Windows host the foreign-OS absolute path cannot
-// be relativized against a runtime-OS repo root and is rejected loudly; on
-// Windows the same path normalizes to a repo-relative slash path. Either way, no
-// backslash or drive-letter residue survives into a spec.
+// absolute CRG seed. On a non-Windows host the foreign-OS absolute path names
+// no file of the repository and is dropped; on Windows the same path normalizes
+// to a repo-relative slash path. Either way, no backslash or drive-letter
+// residue survives into a spec.
 func TestGenerate_WindowsAbsoluteCRGSeed(t *testing.T) {
-	const winRoot = `C:\proj\repo`
-	const winFile = `C:\proj\repo\internal\eval\foo.go`
+	winRoot := `C:\proj\repo`
+	winFile := `C:\proj\repo\internal\eval\foo.go`
+	if runtime.GOOS == "windows" {
+		winRoot = repoWith(t, "internal/eval/foo.go")
+		winFile = filepath.Join(winRoot, `internal\eval\foo.go`)
+	}
 	f := crgReaderFor(winFile)
-	g, err := newForRoot(mustQuerier(t, f), testProfile, winRoot)
+	g, err := New(mustQuerier(t, f), testProfile, winRoot)
 	if err != nil {
-		t.Fatalf("newForRoot: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	spec, err := g.Generate(context.Background(), eval.GenerateOptions{TemplateID: TemplateImplPureFn})
 	if runtime.GOOS == "windows" {
@@ -150,8 +166,8 @@ func TestGenerate_WindowsAbsoluteCRGSeed(t *testing.T) {
 	if err == nil {
 		t.Fatal("on a non-Windows host a Windows absolute seed must be rejected, not emitted")
 	}
-	if !strings.Contains(err.Error(), "different OS") {
-		t.Errorf("error %q should explain the path is from a different OS", err)
+	if !strings.Contains(err.Error(), "da kg build") {
+		t.Errorf("error %q should name the command that builds the graph", err)
 	}
 }
 
@@ -169,6 +185,20 @@ func assertNoAbsolute(t *testing.T, spec *eval.TaskSpec, repoRoot, absFile strin
 		if strings.Contains(y, needle) {
 			t.Errorf("emitted spec still contains %q:\n%s", needle, y)
 		}
+	}
+}
+
+// normalizeSeed is the last guard before a spec is assembled: a seed whose
+// recorded path cannot be reduced to a path inside the repository is refused
+// rather than normalized into something plausible-looking.
+func TestNormalizeSeedRejectsOutOfRepoPath(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "foo.go")
+	r := seedResult{seed: graphstore.GraphNode{
+		FilePath:      outside,
+		QualifiedName: outside + "::Bar",
+	}}
+	if _, err := normalizeSeed(r, t.TempDir()); err == nil {
+		t.Fatal("a seed path outside the repository root should be refused")
 	}
 }
 
@@ -463,25 +493,5 @@ func TestAssertSpecRelative(t *testing.T) {
 				t.Fatalf("assertSpecRelative err = %v, wantErr = %v", err, tc.wantErr)
 			}
 		})
-	}
-}
-
-// ---- resolveRepoRoot -----------------------------------------------------------
-
-// TestResolveRepoRoot confirms New's default root is the process working
-// directory (the repo `da eval gen` runs from), matching resolveRepoDir.
-func TestResolveRepoRoot(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	got := resolveRepoRoot()
-	if got == "" {
-		t.Fatal("resolveRepoRoot returned empty for a valid working directory")
-	}
-	// os.Getwd may canonicalize symlinks (macOS /var -> /private/var), so compare
-	// on resolved form rather than the raw TempDir string.
-	wantResolved, _ := filepath.EvalSymlinks(dir)
-	gotResolved, _ := filepath.EvalSymlinks(got)
-	if gotResolved != wantResolved {
-		t.Errorf("resolveRepoRoot() = %q, want working dir %q", gotResolved, wantResolved)
 	}
 }
