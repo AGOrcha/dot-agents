@@ -225,29 +225,6 @@ func TestChangedFilesAgainst_Errors(t *testing.T) {
 	})
 }
 
-// TestGitChangedFiles_DefaultBaseAndErrorSpelling: the bridge defaults to
-// HEAD~1 and keeps the `base...HEAD` spelling in its error so an operator can
-// still see which three-dot range was evaluated.
-func TestGitChangedFiles_DefaultBaseAndErrorSpelling(t *testing.T) {
-	requireGit(t)
-	repo := initRepo(t, filepath.Join(t.TempDir(), "repo"), map[string]string{"a.go": "package a\n"})
-	commitFiles(t, repo, "second", map[string]string{"b.go": "package b\n"})
-	bridge := &CRGBridge{RepoRoot: repo}
-
-	files, err := bridge.gitChangedFiles("")
-	if err != nil {
-		t.Fatalf("gitChangedFiles(\"\"): %v", err)
-	}
-	if strings.Join(files, ",") != "b.go" {
-		t.Errorf("default base must be %s: got %v", defaultDiffBase, files)
-	}
-
-	_, err = (&CRGBridge{RepoRoot: t.TempDir()}).gitChangedFiles("origin/main")
-	if err == nil || !strings.Contains(err.Error(), "git diff origin/main...HEAD") {
-		t.Fatalf("expected the three-dot range in the error, got %v", err)
-	}
-}
-
 // ── index ground truth ──────────────────────────────────────────────────────
 
 // setIndex replaces repo's index with the given entries. Writing the index

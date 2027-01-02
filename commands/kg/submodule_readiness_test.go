@@ -58,8 +58,15 @@ func runGitFixture(t *testing.T, dir string, args ...string) {
 // the fix: a graph built over the superproject alone used to print READY with
 // no hint that a whole repository was missing. It now reports the state as
 // incomplete and names the root that is absent.
+//
+// The workspace enumeration is the CRG backend's: it builds, merges and
+// attributes one graph per repository root. The kg-native engine scans a
+// single tree instead (internal/codegraph excludeSubmodules), so these tests
+// say which backend they are driving rather than relying on the default.
 func TestRunKGCodeStatus_NamesUnindexedSubmodule(t *testing.T) {
+	useBridgeBackend(t)
 	repo := superprojectWithSubmodule(t)
+	writeDiscoverableCRGStub(t, repo)
 	writeCRGStatusFixture(t, repo, []crgNodeFixture{
 		{FilePath: filepath.Join(repo, "main.go"), Language: "go", UpdatedAt: "2026-04-19T18:03:45Z"},
 	})
@@ -87,7 +94,9 @@ func TestRunKGCodeStatus_NamesUnindexedSubmodule(t *testing.T) {
 // TestRunKGCodeStatus_JSONCarriesRoots pins the machine-readable half: the
 // per-root breakdown is in the JSON payload consumers read.
 func TestRunKGCodeStatus_JSONCarriesRoots(t *testing.T) {
+	useBridgeBackend(t)
 	repo := superprojectWithSubmodule(t)
+	writeDiscoverableCRGStub(t, repo)
 	writeCRGStatusFixture(t, repo, []crgNodeFixture{
 		{FilePath: filepath.Join(repo, "main.go"), Language: "go", UpdatedAt: "2026-04-19T18:03:45Z"},
 	})
@@ -117,6 +126,7 @@ func TestRunKGCodeStatus_JSONCarriesRoots(t *testing.T) {
 // to end: the submodule is excluded on request, and the exclusion is stated
 // rather than silently applied.
 func TestRunKGBuild_NoRecurseSubmodulesReportsExclusion(t *testing.T) {
+	useBridgeBackend(t)
 	repo := superprojectWithSubmodule(t)
 	writeCRGStatusFixture(t, repo, []crgNodeFixture{
 		{FilePath: filepath.Join(repo, "main.go"), Language: "go", UpdatedAt: "2026-04-19T18:03:45Z"},
@@ -141,12 +151,19 @@ func TestRunKGBuild_NoRecurseSubmodulesReportsExclusion(t *testing.T) {
 	}
 	// The operator declared the scope, so the graph is ready — and the
 	// exclusion is still recorded rather than silently applied.
-	if report.Outcome != graphstore.CRGReadinessReady {
-		t.Errorf("outcome = %q, want ready", report.Outcome)
+	if report.Status != "ok" {
+		t.Errorf("status = %q, want upstream's ok result", report.Status)
 	}
 	if report.Workspace == nil || len(report.Workspace.Skipped) != 1 ||
 		report.Workspace.Skipped[0].Reason != graphstore.SkipReasonExcluded {
 		t.Errorf("workspace = %+v, want vendor/lib recorded as excluded", report.Workspace)
+	}
+	status, err := crgBridgeStatus(repo)
+	if err != nil {
+		t.Fatalf("code-status after the build: %v", err)
+	}
+	if !status.Ready || status.State != graphstore.CRGReadinessReady {
+		t.Errorf("status = %+v, want a ready graph for a declared scope", status)
 	}
 }
 
@@ -154,6 +171,7 @@ func TestRunKGBuild_NoRecurseSubmodulesReportsExclusion(t *testing.T) {
 // instead of printing a success box when a root is missing from the graph —
 // here a submodule that exists in the checkout but was never initialized.
 func TestRunKGBuild_IncompleteTextOutput(t *testing.T) {
+	useBridgeBackend(t)
 	repo := clonedSuperprojectWithUninitializedSubmodule(t)
 	writeCRGStatusFixture(t, repo, []crgNodeFixture{
 		{FilePath: filepath.Join(repo, "main.go"), Language: "go", UpdatedAt: "2026-04-19T18:03:45Z"},

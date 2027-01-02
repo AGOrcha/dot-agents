@@ -31,6 +31,13 @@ type graphEdgeRow struct {
 // statements over those columns rather than over whatever the two schemas
 // happen to share. qualified_name is unique and the ids autoincrement because
 // both properties are what make a naive merge misbehave.
+//
+// Every row is seeded as a File node and the build metadata is stamped,
+// because that is what makes the seeded graph READABLE as a built graph:
+// Status derives its file count from the File-node inventory and its
+// readiness from `metadata.last_updated`, the way the release does. A fixture
+// without either reads as never-built no matter how many rows it holds, and
+// the row attribution under test would never be reached.
 func seedGraphDB(t *testing.T, path string, nodes []graphNodeRow, edges []graphEdgeRow) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -41,11 +48,14 @@ func seedGraphDB(t *testing.T, path string, nodes []graphNodeRow, edges []graphE
 	if _, err := db.Exec(graphBaseDDL); err != nil {
 		t.Fatalf("ddl: %v", err)
 	}
+	if _, err := db.Exec(graphMetadataDDL); err != nil {
+		t.Fatalf("metadata ddl: %v", err)
+	}
 	for _, n := range nodes {
 		if _, err := db.Exec(
 			`INSERT INTO nodes (kind,name,qualified_name,file_path,line_start,line_end,
 			   language,parent_name,params,return_type,is_test,file_hash,extra,updated_at)
-			 VALUES ('Function',?,?,?,1,9,'go','','','',0,'','{}',1.0)`,
+			 VALUES ('File',?,?,?,1,9,'go','','','',0,'','{}',1.0)`,
 			n.name, n.qualified, n.filePath); err != nil {
 			t.Fatalf("insert node %s: %v", n.qualified, err)
 		}
@@ -75,6 +85,12 @@ const graphBaseDDL = `
 	  kind TEXT, source_qualified TEXT, target_qualified TEXT,
 	  file_path TEXT, line INTEGER, extra TEXT, updated_at REAL
 	);`
+
+// graphMetadataDDL is the build-metadata table Status reads readiness from,
+// seeded with the timestamp a completed build stamps.
+const graphMetadataDDL = `
+	CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+	INSERT INTO metadata (key, value) VALUES ('last_updated', '2026-04-19T18:03:45Z');`
 
 // openTestDB opens a SQLite database for a test.
 func openTestDB(t *testing.T, path string) *sql.DB {

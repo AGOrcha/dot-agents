@@ -10,7 +10,7 @@ import (
 // NULL) or writes a value into them.
 type nodeRowScanner struct{ withValues bool }
 
-const pgNodeColumnCount = 16
+const pgNodeColumnCount = 18
 
 func (s nodeRowScanner) Scan(dest ...any) error {
 	if len(dest) != pgNodeColumnCount {
@@ -32,15 +32,17 @@ func (s nodeRowScanner) Scan(dest ...any) error {
 
 // fillNullableNodeColumns writes a value into each nullable destination:
 // line_start, line_end, then language, parent_name, params, return_type,
-// modifiers and file_hash.
+// modifiers, file_hash and signature, and finally community_id.
 func fillNullableNodeColumns(dest []any) {
 	lines := []int{10, 30}
 	*dest[5].(**int) = &lines[0]
 	*dest[6].(**int) = &lines[1]
-	texts := []string{"go", "Parent", "(a int)", "error", "pub", "deadbeef"}
-	for i, col := range []int{7, 8, 9, 10, 11, 13} {
+	texts := []string{"go", "Parent", "(a int)", "error", "pub", "deadbeef", "func Bar() error"}
+	for i, col := range []int{7, 8, 9, 10, 11, 13, 16} {
 		*dest[col].(**string) = &texts[i]
 	}
+	community := int64(4)
+	*dest[17].(**int64) = &community
 }
 
 // TestPgScanNodeReadsNulls is the Postgres half of the NULL-column regression:
@@ -56,6 +58,9 @@ func TestPgScanNodeReadsNulls(t *testing.T) {
 	}
 	if n.Language != "" || n.ParentName != "" || n.Params != "" || n.ReturnType != "" || n.FileHash != "" {
 		t.Errorf("NULL text columns should read as empty, got %+v", n)
+	}
+	if n.Signature != "" || n.CommunityID != 0 {
+		t.Errorf("NULL code-graph columns should read as zero, got %+v", n)
 	}
 	if n.LineStart != 0 || n.LineEnd != 0 {
 		t.Errorf("NULL line bounds should read as 0, got %d-%d", n.LineStart, n.LineEnd)
@@ -79,6 +84,9 @@ func TestPgScanNodeReadsValues(t *testing.T) {
 	}
 	if n.LineStart != 10 || n.LineEnd != 30 {
 		t.Errorf("line bounds = %d-%d, want 10-30", n.LineStart, n.LineEnd)
+	}
+	if n.Signature != "func Bar() error" || n.CommunityID != 4 {
+		t.Errorf("node = %+v, want signature and community id read through", n)
 	}
 }
 

@@ -12,18 +12,42 @@ import (
 )
 
 // writeArgvRecorder writes a stand-in CRG executable that echoes the arguments
-// it was called with, so the default runner's flag translation is observable
-// without a real code-review-graph install.
+// it was called with — and appends them to `<bin>.log` — so the default
+// runner's flag translation is observable without a real code-review-graph
+// install, including on the paths whose stdout the bridge discards.
 func writeArgvRecorder(t *testing.T, dir string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell stand-in binary is POSIX-only")
 	}
 	bin := filepath.Join(dir, "argv-recorder")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$@\"\n"), 0o755); err != nil {
+	script := "#!/bin/sh\necho \"$@\"\necho \"$@\" >> \"$0.log\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return bin
+}
+
+// recordedArgv returns every argv line the stand-in executable in dir logged.
+func recordedArgv(t *testing.T, dir string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "argv-recorder.log"))
+	if err != nil {
+		t.Fatalf("read recorded argv: %v", err)
+	}
+	return string(data)
+}
+
+// buildStatus reads the readiness the bridge reports after a build. The build
+// report carries upstream's own result document, which has no readiness field
+// — readiness is a separate read, exactly as `da kg build` performs it.
+func buildStatus(t *testing.T, bridge *CRGBridge) *CRGStatus {
+	t.Helper()
+	status, err := bridge.Status()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	return status
 }
 
 // fakeCRGRunner stands in for the code-review-graph subprocess. buildRoot
@@ -39,6 +63,9 @@ type fakeCRGRunner struct {
 	// buildOpts records the options each build received, so the test can
 	// prove submodule builds defer their postprocess.
 	buildOpts []BuildOptions
+	// postprocessOpts records the options each postprocess pass received, so
+	// the test can prove the requested level reached the merged graph.
+	postprocessOpts []PostprocessOptions
 	// nodesAtPostprocess is the destination graph's node count observed when
 	// postprocess ran — the evidence that postprocess sees MERGED rows.
 	nodesAtPostprocess int
@@ -75,7 +102,8 @@ func (f *fakeCRGRunner) buildRoot(root string, opts BuildOptions) ([]byte, error
 	return []byte("built " + root), nil
 }
 
-func (f *fakeCRGRunner) postprocessRoot(root string, _ PostprocessOptions) error {
+func (f *fakeCRGRunner) postprocessRoot(root string, opts PostprocessOptions) error {
+	f.postprocessOpts = append(f.postprocessOpts, opts)
 	f.postprocessed = append(f.postprocessed, root)
 	if f.postprocessErr != nil {
 		return f.postprocessErr
@@ -142,12 +170,13 @@ func TestBuildReport_IndexesSubmodulesAndReportsEveryRoot(t *testing.T) {
 	if !strings.HasSuffix(filepath.ToSlash(runner.built[1]), "vendor/lib") {
 		t.Errorf("second build root = %q, want the submodule", runner.built[1])
 	}
-	if report.Outcome != CRGReadinessReady {
-		t.Fatalf("outcome = %q, summary = %q", report.Outcome, report.Summary)
+	status := buildStatus(t, bridge)
+	if !status.Ready || status.State != CRGReadinessReady {
+		t.Fatalf("status = %+v, summary = %q", status, report.Summary)
 	}
 	// 5 superproject nodes (4 tracked entries + Button) and 4 submodule nodes.
-	if report.Status.Nodes != 9 {
-		t.Errorf("merged node count = %d, want 9", report.Status.Nodes)
+	if status.Nodes != 9 {
+		t.Errorf("merged node count = %d, want 9", status.Nodes)
 	}
 	if report.Merged == nil || report.Merged.Nodes != 4 || report.Merged.Edges != 1 {
 		t.Errorf("merge stats = %+v, want 4 nodes / 1 edge", report.Merged)
@@ -160,8 +189,9 @@ func TestBuildReport_IndexesSubmodulesAndReportsEveryRoot(t *testing.T) {
 			report.Workspace.RootOnlyFiles, report.Workspace.Files())
 	}
 	for _, want := range []string{". (superproject): 4 files", "vendor/lib (submodule): 3 files"} {
-		if !strings.Contains(report.Summary, want) {
-			t.Errorf("summary %q must name every root (missing %q)", report.Summary, want)
+		if !strings.Contains(report.Workspace.Summary(), want) {
+			t.Errorf("workspace summary %q must name every root (missing %q)",
+				report.Workspace.Summary(), want)
 		}
 	}
 }
@@ -214,7 +244,7 @@ func TestBuildReport_PostprocessRunsOverMergedRows(t *testing.T) {
 		t.Errorf("postprocess saw %d nodes, want all 9 (it must run AFTER the merge)", runner.nodesAtPostprocess)
 	}
 	for i, opts := range runner.buildOpts {
-		if !opts.SkipPostprocess {
+		if NormalizePostprocessLevel(opts.Postprocess) != PostprocessNone {
 			t.Errorf("per-root build %d did not defer its postprocess: %+v", i, opts)
 		}
 	}
@@ -285,16 +315,17 @@ func TestBuildReport_IndexesNestedMemberRepositories(t *testing.T) {
 			t.Errorf("build %d = %q, want it to end in %q", i, runner.built[i], want)
 		}
 	}
-	if report.Outcome != CRGReadinessReady {
-		t.Fatalf("outcome = %q, summary = %q", report.Outcome, report.Summary)
+	status := buildStatus(t, bridge)
+	if !status.Ready || status.State != CRGReadinessReady {
+		t.Fatalf("status = %+v, summary = %q", status, report.Summary)
 	}
 	// 4 workspace-root nodes (3 index entries + Button) and 3 / 2 / 4 from the
 	// members, every one of which a root-only build would have missed.
 	if report.Merged == nil || report.Merged.Nodes != 9 || report.Merged.Edges != 3 {
 		t.Errorf("merge stats = %+v, want 9 nodes / 3 edges", report.Merged)
 	}
-	if report.Status.Nodes != 13 {
-		t.Errorf("merged node count = %d, want 13", report.Status.Nodes)
+	if status.Nodes != 13 {
+		t.Errorf("merged node count = %d, want 13", status.Nodes)
 	}
 	if report.Workspace == nil || report.Workspace.RootOnlyFiles != 3 || report.Workspace.Files() != 9 {
 		t.Fatalf("workspace plan = %+v, want root-only 3 of 9 files", report.Workspace)
@@ -303,11 +334,12 @@ func TestBuildReport_IndexesNestedMemberRepositories(t *testing.T) {
 		". (superproject): 3 files", "members/app (nested-repo): 2 files",
 		"members/tools (nested-repo): 1 files", "vendor/lib (submodule): 3 files",
 	} {
-		if !strings.Contains(report.Summary, want) {
-			t.Errorf("summary %q must name every root (missing %q)", report.Summary, want)
+		if !strings.Contains(report.Workspace.Summary(), want) {
+			t.Errorf("workspace summary %q must name every root (missing %q)",
+				report.Workspace.Summary(), want)
 		}
 	}
-	assertScopedMembers(t, root, report.Status.Roots)
+	assertScopedMembers(t, root, status.Roots)
 }
 
 // assertScopedMembers checks the readiness breakdown names every root with its
@@ -347,7 +379,7 @@ func TestBuildReport_OptOutReportsSkippedSubmodule(t *testing.T) {
 	super := superprojectFixture(t)
 	bridge, runner := workspaceBridge(t, super)
 
-	report, err := bridge.BuildReport(BuildOptions{NoRecurseSubmodules: true})
+	report, err := bridge.BuildReport(BuildOptions{RecurseSubmodules: new(false)})
 	if err != nil {
 		t.Fatalf("BuildReport: %v", err)
 	}
@@ -360,13 +392,15 @@ func TestBuildReport_OptOutReportsSkippedSubmodule(t *testing.T) {
 	}
 	// An explicit exclusion is a declared scope, not a missing root, so the
 	// graph stays ready — but the exclusion itself is never hidden.
-	if report.Outcome != CRGReadinessReady || !report.Status.Ready {
-		t.Errorf("outcome = %q ready = %v, want a ready graph", report.Outcome, report.Status.Ready)
+	status := buildStatus(t, bridge)
+	if !status.Ready || status.State != CRGReadinessReady {
+		t.Errorf("status = %+v, want a ready graph", status)
 	}
-	if !strings.Contains(report.Summary, "vendor/lib (submodule): SKIPPED ("+SkipReasonExcluded+")") {
-		t.Errorf("summary must name the excluded submodule and why: %q", report.Summary)
+	if !strings.Contains(report.Workspace.Summary(), "vendor/lib (submodule): SKIPPED ("+SkipReasonExcluded+")") {
+		t.Errorf("workspace summary must name the excluded submodule and why: %q",
+			report.Workspace.Summary())
 	}
-	excluded := report.Status.Roots[1]
+	excluded := status.Roots[1]
 	if excluded.Path != "vendor/lib" || excluded.Indexed || !strings.Contains(excluded.Note, "excluded") {
 		t.Errorf("status root = %+v, want vendor/lib flagged as excluded", excluded)
 	}
@@ -379,7 +413,7 @@ func TestBuildReport_OptOutReportsSkippedSubmodule(t *testing.T) {
 func TestBuildReport_OptOutSurvivesLaterStatusReads(t *testing.T) {
 	super := superprojectFixture(t)
 	bridge, _ := workspaceBridge(t, super)
-	if _, err := bridge.BuildReport(BuildOptions{NoRecurseSubmodules: true}); err != nil {
+	if _, err := bridge.BuildReport(BuildOptions{RecurseSubmodules: new(false)}); err != nil {
 		t.Fatalf("BuildReport: %v", err)
 	}
 
@@ -408,10 +442,14 @@ func TestBuildReport_EmptySubmoduleIsCoveredNotMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildReport: %v", err)
 	}
-	if report.Outcome != CRGReadinessReady || !report.Status.Ready {
-		t.Errorf("outcome = %q ready = %v, want ready", report.Outcome, report.Status.Ready)
+	if report.Workspace == nil {
+		t.Fatalf("workspace plan = %+v, want the enumerated roots", report.Workspace)
 	}
-	root := report.Status.Roots[1]
+	status := buildStatus(t, bridge)
+	if !status.Ready || status.State != CRGReadinessReady {
+		t.Errorf("status = %+v, want ready", status)
+	}
+	root := status.Roots[1]
 	if !root.Indexed || root.Nodes != 0 || !strings.Contains(root.Note, "no symbols") {
 		t.Errorf("root = %+v, want it reported as indexed-but-empty", root)
 	}
@@ -435,13 +473,15 @@ func TestBuildReport_UninitializedSubmoduleIsNamed(t *testing.T) {
 	if len(runner.built) != 1 {
 		t.Fatalf("an uninitialized submodule cannot be built: %v", runner.built)
 	}
-	if report.Outcome != CRGReadinessIncomplete || report.Status.Ready {
-		t.Errorf("outcome = %q ready = %v, want an incomplete, not-ready graph", report.Outcome, report.Status.Ready)
+	status := buildStatus(t, bridge)
+	if status.State != CRGReadinessIncomplete || status.Ready {
+		t.Errorf("state = %q ready = %v, want an incomplete, not-ready graph", status.State, status.Ready)
 	}
-	if !strings.Contains(report.Summary, SkipReasonUninitialized) {
-		t.Errorf("summary must state the submodule is uninitialized: %q", report.Summary)
+	if !strings.Contains(report.Workspace.Summary(), SkipReasonUninitialized) {
+		t.Errorf("workspace summary must state the submodule is uninitialized: %q",
+			report.Workspace.Summary())
 	}
-	unindexed := report.Status.Roots[1]
+	unindexed := status.Roots[1]
 	if unindexed.Indexed || unindexed.Note != SkipReasonUninitialized {
 		t.Errorf("status root = %+v, want it flagged uninitialized", unindexed)
 	}
@@ -491,14 +531,14 @@ func TestBuildReport_PostprocessFailureFails(t *testing.T) {
 	}
 }
 
-// TestBuildReport_SkipPostprocessStillMerges: the explicit opt-out skips the
+// TestBuildReport_PostprocessNoneStillMerges: the explicit opt-out skips the
 // derived-state rebuild but still folds the submodule rows in, so the caller
 // gets what they asked for and nothing silently different.
-func TestBuildReport_SkipPostprocessStillMerges(t *testing.T) {
+func TestBuildReport_PostprocessNoneStillMerges(t *testing.T) {
 	super := superprojectFixture(t)
 	bridge, runner := workspaceBridge(t, super)
 
-	report, err := bridge.BuildReport(BuildOptions{SkipPostprocess: true})
+	report, err := bridge.BuildReport(BuildOptions{Postprocess: PostprocessNone})
 	if err != nil {
 		t.Fatalf("BuildReport: %v", err)
 	}
@@ -510,17 +550,30 @@ func TestBuildReport_SkipPostprocessStillMerges(t *testing.T) {
 	}
 }
 
-// TestBuildReport_SkipFlowsPropagates: the flags reach every root's build.
-func TestBuildReport_SkipFlowsPropagates(t *testing.T) {
+// TestBuildReport_MinimalLevelReachesTheMergedPostprocess: the requested
+// post-processing level is applied ONCE, over the merged graph. "minimal"
+// keeps signatures and the FTS index and skips the expensive derived views,
+// and every per-root build still defers its own pass.
+func TestBuildReport_MinimalLevelReachesTheMergedPostprocess(t *testing.T) {
 	super := superprojectFixture(t)
 	bridge, runner := workspaceBridge(t, super)
 
-	if _, err := bridge.BuildReport(BuildOptions{SkipFlows: true}); err != nil {
+	if _, err := bridge.BuildReport(BuildOptions{Postprocess: PostprocessMinimal}); err != nil {
 		t.Fatalf("BuildReport: %v", err)
 	}
-	for i, opts := range runner.buildOpts {
-		if !opts.SkipFlows {
-			t.Errorf("build %d lost SkipFlows: %+v", i, opts)
+	if len(runner.postprocessOpts) != 1 {
+		t.Fatalf("postprocess opts = %+v, want exactly one pass", runner.postprocessOpts)
+	}
+	opts := runner.postprocessOpts[0]
+	if opts.FlowsEnabled() || opts.CommunitiesEnabled() {
+		t.Errorf("minimal must skip flows and communities: %+v", opts)
+	}
+	if !opts.FTSEnabled() {
+		t.Errorf("minimal must still rebuild the FTS index: %+v", opts)
+	}
+	for i, b := range runner.buildOpts {
+		if NormalizePostprocessLevel(b.Postprocess) != PostprocessNone {
+			t.Errorf("per-root build %d did not defer its postprocess: %+v", i, b)
 		}
 	}
 }
@@ -542,7 +595,7 @@ func TestBuildReport_NonRepoFallsBackToSingleRoot(t *testing.T) {
 	if len(runner.built) != 1 || report.Workspace != nil || report.Merged != nil {
 		t.Fatalf("expected the legacy single-root path: built=%v workspace=%+v", runner.built, report.Workspace)
 	}
-	if runner.buildOpts[0].SkipPostprocess {
+	if NormalizePostprocessLevel(runner.buildOpts[0].Postprocess) == PostprocessNone {
 		t.Error("a single-root build must not have its postprocess deferred")
 	}
 }
@@ -755,41 +808,65 @@ func TestPostprocessRoot_UsesTargetRoot(t *testing.T) {
 	}
 	dir := t.TempDir()
 	ok := &CRGBridge{RepoRoot: dir, Bin: writeArgvRecorder(t, dir)}
-	if err := ok.postprocessRoot(dir, PostprocessOptions{NoFTS: true}); err != nil {
+	if err := ok.postprocessRoot(dir, PostprocessOptions{FTS: new(false)}); err != nil {
 		t.Errorf("postprocessRoot against a working binary: %v", err)
+	}
+	if got := recordedArgv(t, dir); !strings.Contains(got, "postprocess "+crgFlagRepo+" "+dir) {
+		t.Errorf("postprocess argv %q must name the target root", got)
 	}
 }
 
-// TestPostprocessArgs pins the flag translation shared by the standalone
-// postprocess command and the build's own postprocess pass.
-func TestPostprocessArgs(t *testing.T) {
-	bare := postprocessArgs("/repo", PostprocessOptions{})
-	if strings.Join(bare, " ") != "postprocess "+crgFlagRepo+" /repo" {
-		t.Errorf("bare args = %v", bare)
+// TestPostprocessRootArgs pins the flag translation shared by the standalone
+// postprocess command and the build's own postprocess pass: every step runs
+// unless it was explicitly switched off.
+func TestPostprocessRootArgs(t *testing.T) {
+	bare := t.TempDir()
+	bareBridge := &CRGBridge{RepoRoot: bare, Bin: writeArgvRecorder(t, bare)}
+	if err := bareBridge.postprocessRoot(bare, PostprocessOptions{}); err != nil {
+		t.Fatalf("postprocessRoot: %v", err)
 	}
-	full := postprocessArgs("/repo", PostprocessOptions{NoFlows: true, NoCommunities: true, NoFTS: true})
+	if got := strings.TrimSpace(recordedArgv(t, bare)); got != "postprocess "+crgFlagRepo+" "+bare {
+		t.Errorf("bare args = %q", got)
+	}
+
+	off := t.TempDir()
+	offBridge := &CRGBridge{RepoRoot: off, Bin: writeArgvRecorder(t, off)}
+	if err := offBridge.postprocessRoot(off, PostprocessOptions{
+		Flows: new(false), Communities: new(false), FTS: new(false),
+	}); err != nil {
+		t.Fatalf("postprocessRoot: %v", err)
+	}
+	got := recordedArgv(t, off)
 	for _, want := range []string{"--no-flows", "--no-communities", "--no-fts"} {
-		if !strings.Contains(strings.Join(full, " "), want) {
-			t.Errorf("args %v missing %q", full, want)
+		if !strings.Contains(got, want) {
+			t.Errorf("args %q missing %q", got, want)
 		}
 	}
 }
 
 // TestBuildRoot_ArgsCarryFlags pins the flag translation for the default
-// runner by capturing what a fake binary receives.
+// runner by capturing what a fake binary receives: the postprocess LEVEL is
+// expressed as the CLI's two skip flags.
 func TestBuildRoot_ArgsCarryFlags(t *testing.T) {
 	dir := t.TempDir()
 	bin := writeArgvRecorder(t, dir)
 	bridge := &CRGBridge{RepoRoot: dir, Bin: bin}
 
-	out, err := bridge.buildRoot(dir, BuildOptions{SkipFlows: true, SkipPostprocess: true})
+	out, err := bridge.buildRoot(dir, BuildOptions{Postprocess: PostprocessNone})
 	if err != nil {
 		t.Fatalf("buildRoot: %v", err)
 	}
 	got := string(out)
-	for _, want := range []string{"build", crgFlagRepo, dir, "--skip-flows", "--skip-postprocess"} {
+	for _, want := range []string{"build", crgFlagRepo, dir, "--skip-postprocess"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("build args %q missing %q", got, want)
 		}
+	}
+	minimal, err := bridge.buildRoot(dir, BuildOptions{Postprocess: PostprocessMinimal})
+	if err != nil {
+		t.Fatalf("buildRoot: %v", err)
+	}
+	if !strings.Contains(string(minimal), "--skip-flows") {
+		t.Errorf("minimal build args %q missing --skip-flows", minimal)
 	}
 }

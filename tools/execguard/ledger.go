@@ -78,6 +78,7 @@ type record struct {
 // record can sanction; the value is the cutover it would regress.
 var lockedPackages = map[string]string{
 	modulePath + "/internal/graphstore": "go-git index/merge-base cutover (kg-code-graph-submodule-blindness)",
+	modulePath + "/internal/codegraph":  "kg-native code-graph backend: every Git read is go-git (tools_git.go)",
 	modulePath + "/internal/gitwt":      "go-git worktree manager",
 	modulePath + "/internal/gitremote":  "go-git remote resolution",
 }
@@ -278,10 +279,31 @@ var ledger = []record{
 		"code-review-graph CLI invocation (captured stdout/stderr)"),
 	boundary(fileGraphstoreCRG, "CRGBridge.runPyQuery", exeDynamic, 1,
 		"python -c query against the CRG library for data its CLI does not expose"),
-	boundary(fileGraphstoreCRG, "CRGBridge.runStreamed", exeDynamic, 1,
-		"code-review-graph CLI invocation with streamed output for long builds"),
 	boundary(fileGraphstoreCRG, "DiscoverCRGBin", "code-review-graph", 1,
 		"locating the CRG entrypoint on PATH, applying the platform's PATHEXT rules"),
+
+	// ── code-review-graph tool bridge ────────────────────────────────────────
+	// The native cutover routes the capabilities it does not reproduce back to
+	// the RETAINED Python release, in the release's own virtualenv. The leg is
+	// a Python interpreter running the release's MCP tool, which is a runtime
+	// boundary by construction: reproducing the tool in Go is the cutover
+	// work itself (plan graph-backend-adapter-contract), not something this
+	// call site can link against.
+	boundary("internal/graphstore/crg_tool_bridge.go", "CRGToolBridge.CallTool", exeDynamic, 1,
+		"the retained code-review-graph release's own MCP tool, run by the interpreter "+
+			"of the virtualenv the release was installed into"),
+	boundary("internal/graphstore/crg_tool_bridge.go", "NewCRGToolBridge", exeDynamic, 1,
+		"resolving that virtualenv's interpreter on PATH so an unusable bridge reports "+
+			"itself unavailable instead of failing on the first tool call"),
+
+	// ── Subversion ───────────────────────────────────────────────────────────
+	// Emphatically NOT git: go-git covers every Git read this package performs
+	// (gitnative.go), and internal/graphstore is cutover-locked so a Git
+	// shell-out cannot come back. Subversion has no Go client to link against,
+	// which is why upstream's `svn info` probe stays a process.
+	boundary("internal/graphstore/crg_vcs.go", "runSVN", "svn", 1,
+		"`svn info` for the branch/revision labels a Subversion working copy's graph "+
+			"carries; there is no Go implementation of the SVN wire protocol to link against"),
 
 	// ── target CLI probes ────────────────────────────────────────────────────
 	// Reporting whether another vendor's CLI is installed, and at what
