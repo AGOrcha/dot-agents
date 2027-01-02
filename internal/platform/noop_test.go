@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/AGOrcha/dot-agents/internal/config"
 )
 
 // noopPlatform is the P6 "proof of abstraction" stub. It implements the full
@@ -29,8 +31,8 @@ func (noopPlatform) DisplayName() string { return "Noop Platform" }
 func (noopPlatform) IsInstalled() bool   { return false }
 func (noopPlatform) Version() string     { return "" }
 
-func (noopPlatform) CreateLinks(string, string) error { return nil }
-func (noopPlatform) RemoveLinks(string, string) error { return nil }
+func (noopPlatform) CreateLinks(string, string, config.ProjectionSelection) error { return nil }
+func (noopPlatform) RemoveLinks(string, string) error                             { return nil }
 
 func (noopPlatform) HasDeprecatedFormat(string) bool { return false }
 func (noopPlatform) DeprecatedDetails(string) string { return "" }

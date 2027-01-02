@@ -53,11 +53,11 @@ distinct set of repo-local (and some user-home) outputs:
 | Platform | Key repo-local outputs (verified against the adapter) |
 |---|---|
 | **Claude Code** (`claude.go`) | `.claude/rules/`, `.claude/settings.local.json` (hooks, **rendered**), `.mcp.json`, `.claude/agents/`, `.claude/skills/` **and** `.agents/skills/`; user-home `~/.claude/CLAUDE.md`, `~/.claude/settings.json`, `~/.claude/agents/`, `~/.claude/skills/` |
-| **Cursor** (`cursor.go`) | `.cursor/rules/*.mdc` (**hard-linked**), `.cursor/settings.json`, `.cursor/mcp.json`, `.cursor/hooks.json`, `.cursorignore`; agents via the shared plan into `.claude/agents/`; user-home `~/.cursor/hooks.json` |
+| **Cursor** (`cursor.go`) | `.cursor/rules/*.mdc` (**hard-linked**), `.cursor/settings.json`, `.cursor/mcp.json` (**rendered**), `.cursor/hooks.json`, `.cursorignore`; agents via the shared plan into `.claude/agents/`; user-home `~/.cursor/hooks.json` |
 | **Codex** (`codex.go`) | `AGENTS.md`, `.codex/config.toml`, `.codex/agents/*.toml` (**rendered** from `AGENT.md`), `.codex/hooks.json`, `.agents/skills/`; user-home `~/.codex/hooks.json` |
 | **OpenCode** (`opencode.go`) | `opencode.json`, `.opencode/agent/*.md` (file symlink, extension rename), `.opencode/plugins/`, `.agents/skills/` |
 | **GitHub Copilot** (`copilot.go`) | `.github/copilot-instructions.md`, `.github/agents/*.agent.md`, `.github/hooks/*.json`, `.vscode/mcp.json`, `.claude/settings.local.json` (hooks compat), `.agents/skills/`; user-home `~/.copilot/hooks/` |
-| **Antigravity** (`antigravity.go`) | `.antigravity/settings.json` and `.antigravity/mcp_config.json` (**hard-linked**, managed-replace), `.antigravity/hooks.json` (**rendered**), `.antigravity/skills/`, `.antigravity/agents/`; user-home `~/.antigravity/hooks.json` |
+| **Antigravity** (`antigravity.go`) | `.antigravity/settings.json` (**hard-linked**, managed-replace), `.antigravity/mcp_config.json` (**rendered**), `.antigravity/hooks.json` (**rendered**), `.antigravity/skills/`, `.antigravity/agents/`; user-home `~/.antigravity/hooks.json` |
 
 Note the **shared compatibility buckets**: **five** platforms mirror skills via
 `BuildSharedSkillMirrorIntents`. Four of them — Claude, Codex, OpenCode, and Copilot — mirror into
@@ -92,17 +92,21 @@ transport a resource takes depends on which path owns it.
 
 ### Path A — per-platform `CreateLinks` (direct projection)
 
-Each platform's `CreateLinks(project, repoPath)` writes that platform's own repo-native files:
+Each platform's `CreateLinks(project, repoPath, sel)` writes that platform's own repo-native files:
 rules, settings, MCP config, hooks, ignore files, user-home links. The transport is chosen by the
 platform:
 
-- **Cursor hard-links** `.cursor/rules/*.mdc` (and `.cursor/settings.json`, `.cursor/mcp.json`,
-  `.cursorignore`) via `links.HardlinkReplacing` — Cursor's rule loader does not follow symlinks, so
-  a shared inode is required for edits to propagate. Its `.cursor/hooks.json` is the exception: that
-  file is **rendered** through `renderCursorHookConfig` (a managed write, via `emitPreferredHookFile`),
-  with a hard link used only as the legacy single-file-spec fallback.
-- **Every other platform symlinks** its direct outputs via `links.SymlinkReplacing` (on Windows
-  the symlink degrades to a junction for dirs / hard link for files).
+- **Cursor hard-links** `.cursor/rules/*.mdc` (and `.cursor/settings.json`, `.cursorignore`) via
+  `links.HardlinkReplacing` — Cursor's rule loader does not follow symlinks, so a shared inode is
+  required for edits to propagate. Its `.cursor/hooks.json` is **rendered** through
+  `renderCursorHookConfig` (a managed write, via `emitPreferredHookFile`), with a hard link used
+  only as the legacy single-file-spec fallback.
+- **MCP artifacts are rendered on every platform** — `.mcp.json`, `.cursor/mcp.json`,
+  `.vscode/mcp.json`, and `.antigravity/mcp_config.json` are managed writes produced by
+  `resolveMCPArtifact`, never links to one scope's file (see
+  [Settings / MCP](#per-resource-projection) below).
+- **Every other direct output is symlinked** via `links.SymlinkReplacing` (on Windows the symlink
+  degrades to a junction for dirs / hard link for files).
 
 Both variants use the *managed-replace* contract: a stale managed link is idempotently re-pointed,
 while a genuine user-authored file at the same path is preserved as `<name>.dot-agents-backup`
@@ -156,14 +160,14 @@ flowchart TB
         o_agents[".claude/agents · .antigravity/agents (dir symlink)<br/>.opencode/agent · .github/agents (file symlink)<br/>.codex/agents/*.toml (rendered)"]
         o_rules[".claude/rules (symlink)<br/>.cursor/rules/*.mdc (hardlink, .md to .mdc)"]
         o_hooks[".claude/settings.local.json · .cursor/hooks.json<br/>.codex/hooks.json · .github/hooks/*.json · .antigravity/hooks.json<br/>(each rendered to its own format)"]
-        o_mcp[".mcp.json · .cursor/mcp.json · .vscode/mcp.json · .antigravity/mcp_config.json<br/>(managed-replace JSON)"]
+        o_mcp[".mcp.json · .cursor/mcp.json · .vscode/mcp.json · .antigravity/mcp_config.json<br/>(managed-replace JSON, rendered from the merged scopes)"]
     end
 
     skills --> plan --> o_skills
     agents --> plan --> o_agents
     rules --> a_link --> o_rules
     hooks --> a_render --> o_hooks
-    mcp --> a_link --> o_mcp
+    mcp --> a_render --> o_mcp
 ```
 
 ---
@@ -208,21 +212,56 @@ concrete.
 - **Rules** — **at most an extension rename.** Claude links `~/.agents/rules/<scope>/<name>` into
   `.claude/rules/<scope>--<name>.md` (symlink); Cursor hard-links the same source into
   `.cursor/rules/<scope>--<name>.mdc`, renaming `.md → .mdc` (`toMDC`). The rule *content* is
-  never transformed.
+  never transformed. **Which rules project is name-selected** — see
+  [Name selection](#name-selection-hooks-rules-and-mcp) below.
 - **Hooks** — **rendered per platform, because the hook format genuinely differs.** Each platform
   has its own renderer (`renderClaudeHookSettings`, `renderCodexHookConfig`,
   `renderCursorHookConfig`, `renderCopilotHookFile`, `renderAntigravityHookConfig`) and its own
   canonical→native event-name table (`claudeEventTable`, `codexEventTable`, `cursorEventTable`,
   `copilotEventTable`, `antigravityEventTable`). A single canonical `HookSpec.When` value like `stop`
-  maps to `Stop` (Claude/Codex/Antigravity), `stop` (Cursor), and `agentStop` (Copilot). See
-  [Hooks](./HOOKS.md) for the full model.
-- **Settings / MCP** — **managed-replace JSON.** MCP config is a managed-replace link, and each
-  platform resolves its **own preferred canonical source name first, falling back to the shared
-  `mcp.json`** (`resolveScopedFile` tries the names in order, per scope): Claude resolves
-  `claude.json` → `mcp.json`, Cursor resolves `cursor.json` → `mcp.json`, Copilot resolves
-  `copilot.json` → `mcp.json`. The repo-local target differs per platform too — Claude symlinks
-  `.mcp.json`, Cursor hard-links `.cursor/mcp.json`, Copilot targets `.vscode/mcp.json`. Claude's
-  `settings.local.json` is the hook-rendered settings file.
+  maps to `Stop` (Claude/Codex/Antigravity), `stop` (Cursor), and `agentStop` (Copilot). **Which
+  bundles project is name-selected.** See [Hooks](./HOOKS.md) for the full model.
+- **Settings / MCP** — **settings is a managed-replace link; MCP is a merged-then-filtered
+  render.** Each platform still resolves its **own preferred canonical source name first, falling
+  back to the shared `mcp.json`** (Claude resolves `claude.json` → `mcp.json`, Cursor
+  `cursor.json` → `mcp.json`, Copilot `copilot.json` → `mcp.json`), and the repo-local target
+  still differs per platform — Claude writes `.mcp.json`, Cursor `.cursor/mcp.json`, Copilot
+  `.vscode/mcp.json`. What changed: **every scope contributes, and the artifact is rendered from
+  the merged result rather than linked whole-file.** Previously the first scope with a hit
+  (project, then global) was linked in its entirety, so a project-scope MCP file silently shadowed
+  every server the global file defined. Now each scope's chosen file contributes its server
+  *definitions*, they merge **by server name** with the project scope winning per name, the
+  `mcp` selection filters which merged names survive, and the result is serialized into the
+  platform's artifact (`resolveMCPArtifact`). Non-server envelope keys (VS Code's `inputs`, for
+  example) are carried through from the highest-precedence contributing file. When exactly one
+  scope contributes **and** no `mcp` selection is declared anywhere in the chain, that file's
+  bytes are emitted verbatim — nothing was merged and nothing was filtered, so projection stays
+  byte-identical to its pre-selection output. Claude's `settings.local.json` is the hook-rendered
+  settings file.
+
+### Name selection: hooks, rules, and MCP
+
+Hooks, rules, and MCP servers are **name-selected**: `hooks` selects hook *bundle* names, `rules`
+selects rule-file *stems*, and `mcp` selects *server* names. The lists merge across the whole
+config layer stack by the token-aware set-union rule documented once in
+[Layered Configuration → Token-aware set-union](./LAYERED_CONFIG_GUIDE.md#token-aware-set-union-the-selection-algorithm)
+(plain name adds, `!name` excludes, `!*` masks everything from lower scopes).
+
+The filter for a kind **activates only once some scope in the chain declares a list for it**.
+A project whose chain never declares `hooks`/`rules`/`mcp` projects exactly what it projected
+before selection existed — there is no flag and nothing to turn on. `da init` no longer fabricates
+those lists for this reason.
+
+De-selecting a hook, rule or MCP server is **filter-only**: the canonical copy stays in
+`~/.agents/`, it simply stops being projected. `da config verify` reports every
+present-but-unselected name on its `selection` line so nothing becomes silently invisible.
+(`skills`/`agents` are the one kind `da install` also prunes, and only for a **project-scope**
+entry it had materialized from a declared source — see
+[Layered Configuration](./LAYERED_CONFIG_GUIDE.md#token-aware-set-union-the-selection-algorithm).)
+
+Hooks expressed only inside a platform settings file (`~/.agents/settings/<scope>/claude-code.json`)
+with no corresponding bundle name are **grandfathered always-on** and exempt from the filter;
+`verify` names each one, and converting it to a named bundle is what makes it selectable.
 
 ### The key design principle
 

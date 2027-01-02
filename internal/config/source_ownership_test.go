@@ -78,6 +78,11 @@ func TestProjectOwnedSources_DropsOnlyTheUserHomeSentinel(t *testing.T) {
 // every scan-derived set must carry project scope alone. The fixture home holds
 // a global-scope skill/agent/rule beside the project-scope ones precisely so a
 // regression that re-captures user-level resources fails here.
+//
+// `rules` must likewise be absent. D12 retired the scope-token artifact the
+// generator used to emit there (a literal "project"/"global" string, never a
+// rule identifier); rules now selects rule NAMES and is author-owned, so a
+// generated manifest that fabricates one is the regression this guards.
 func TestGenerateAgentsRC_SerializesNoSourcesAndNoUserResources(t *testing.T) {
 	t.Setenv("AGENTS_HOME", agentsHomeFixture(t))
 
@@ -94,14 +99,15 @@ func TestGenerateAgentsRC_SerializesNoSourcesAndNoUserResources(t *testing.T) {
 		t.Fatalf("unmarshal: %v\n%s", err, data)
 	}
 
-	if v, ok := raw["sources"]; ok {
-		t.Errorf("generated manifest must declare no sources, got %v\n%s", v, data)
+	for _, key := range []string{"sources", "rules"} {
+		if v, ok := raw[key]; ok {
+			t.Errorf("generated manifest must declare no %s, got %v\n%s", key, v, data)
+		}
 	}
 
 	scoped := map[string][]any{
 		"skills": {"skill-proj"},
 		"agents": {"agent-proj"},
-		"rules":  {"project"},
 	}
 	for key, want := range scoped {
 		got, ok := raw[key]

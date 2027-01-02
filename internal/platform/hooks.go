@@ -265,7 +265,36 @@ func listCanonicalHookSpecs(agentsHome, scope string) ([]HookSpec, error) {
 	return out, nil
 }
 
-func collectCanonicalHookSpecsForPlatform(agentsHome, project, platformID string, scopes ...string) ([]HookSpec, error) {
+// userHomeHookSelection is the hooks selection used for machine-global
+// user-home emission (~/.claude/settings.json, ~/.cursor/hooks.json, ...):
+// always nil, i.e. filter inactive. Those files are a cross-project surface
+// rendered from the `global` scope, so narrowing them with a single project's
+// resolved selection would make `da refresh` in project A rewrite what
+// project B sees. D12's filter is a repo-local projection concern and R11
+// keeps global-scope content filter-exempt regardless.
+var userHomeHookSelection *config.SelectionSet
+
+// removalHookSelection is the hooks selection used by every RemoveLinks path:
+// always nil. Removal must consider every bundle that could ever have been
+// projected — including ones a live selection currently excludes — so a
+// de-selected hook's stale repo-local artifact is still reaped.
+var removalHookSelection *config.SelectionSet
+
+// collectCanonicalHookSpecsForPlatform merges the canonical hook bundles of
+// every scope by bundle name (later scopes win) and returns them sorted by
+// name. sel is the resolved hooks selection (D12): a nil *config.SelectionSet
+// means no scope declared a `hooks` list, so the filter is inactive and every
+// bundle survives — a project that declares nothing projects byte-identically
+// (R10). Selection is applied AFTER the cross-scope merge so the vocabulary is
+// the merged bundle name, not a per-scope duplicate.
+//
+// D16 grandfathering: legacy settings-backed hooks — the ones expressed only
+// inside a platform's own settings file (resolved via the "settings" bucket by
+// findClaudeSettingsHookSpec / resolveHookSpecInScope) — never reach this
+// function. They carry no canonical bundle and therefore no bundle name to
+// select on, so they stay ALWAYS-ON and are exempt from this filter
+// indefinitely. `da config verify` surfaces the migration warning instead.
+func collectCanonicalHookSpecsForPlatform(agentsHome, project, platformID string, sel *config.SelectionSet, scopes ...string) ([]HookSpec, error) {
 	merged := map[string]HookSpec{}
 	for _, scope := range scopes {
 		specs, err := listCanonicalHookSpecs(agentsHome, scope)
@@ -293,7 +322,57 @@ func collectCanonicalHookSpecsForPlatform(agentsHome, project, platformID string
 	for _, name := range names {
 		out = append(out, merged[name])
 	}
-	return out, nil
+	return selectHookSpecs(out, sel), nil
+}
+
+// selectHookSpecs applies the D12 hooks name-selection to an already merged,
+// name-sorted bundle list. An inactive (nil) selection returns specs untouched
+// and allocates nothing, which is what makes a project that declares no hooks
+// list project byte-identically (R10).
+func selectHookSpecs(specs []HookSpec, sel *config.SelectionSet) []HookSpec {
+	if !sel.Active() {
+		return specs
+	}
+	out := make([]HookSpec, 0, len(specs))
+	for _, spec := range specs {
+		if sel.Selected(spec.Name) {
+			out = append(out, spec)
+		}
+	}
+	return out
+}
+
+// ListSettingsBackedHookEvents returns the sorted hook EVENT names declared
+// under the `hooks` object of <agentsHome>/settings/<scope>/claude-code.json —
+// the legacy settings-backed hooks D16 grandfathers in. An event is reported
+// only when it has at least one entry. Absence is not an error: a missing
+// file, unparseable JSON, a missing `hooks` key, a non-object `hooks` value,
+// or no populated event all return (nil, nil). Only a real I/O error on the
+// settings file propagates.
+func ListSettingsBackedHookEvents(agentsHome, scope string) ([]string, error) {
+	data, found, err := fsops.ReadFileAllowMissing(filepath.Join(agentsHome, "settings", scope, claudeCodeJSON))
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, nil
+	}
+	var settings map[string]any
+	if json.Unmarshal(data, &settings) != nil {
+		return nil, nil
+	}
+	hooksMap, ok := settings["hooks"].(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	var events []string
+	for event, val := range hooksMap {
+		if list, ok := val.([]any); ok && len(list) > 0 {
+			events = append(events, event)
+		}
+	}
+	sort.Strings(events)
+	return events, nil
 }
 
 func emitHookSpec(io platformIO, spec *HookSpec, dst string, mode HookEmissionMode) error {

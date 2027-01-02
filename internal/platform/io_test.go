@@ -83,6 +83,23 @@ func newFakeIOMkdirAllErrorAfter(want string, failAt int) *fakePlatformIO {
 	}
 }
 
+// newFakeIOMkdirAllErrorAt returns a fake whose MkdirAll fails for the EXACT
+// path want and delegates every other path to the real impl. Substring
+// matching is unusable when the targeted directory's name also occurs in the
+// enclosing t.TempDir() path — a subtest named after `.vscode` puts that
+// string into every path under it, which silently degrades a per-child chain
+// oracle into "the first MkdirAll in the chain fails".
+func newFakeIOMkdirAllErrorAt(want string) *fakePlatformIO {
+	return &fakePlatformIO{
+		mkdirAll: func(path string, perm fs.FileMode) error {
+			if path == want {
+				return errSeamSynthetic
+			}
+			return os.MkdirAll(path, perm)
+		},
+	}
+}
+
 // newFakeIORemoveError returns a fake whose Remove fails for any path
 // containing want.
 func newFakeIORemoveError(want string) *fakePlatformIO {
@@ -125,6 +142,11 @@ func withMkdirAllError(t *testing.T, want string) *fakePlatformIO {
 func withMkdirAllErrorAfter(t *testing.T, want string, failAt int) *fakePlatformIO {
 	t.Helper()
 	return newFakeIOMkdirAllErrorAfter(want, failAt)
+}
+
+func withMkdirAllErrorAt(t *testing.T, want string) *fakePlatformIO {
+	t.Helper()
+	return newFakeIOMkdirAllErrorAt(want)
 }
 
 func withRemoveError(t *testing.T, want string) *fakePlatformIO {

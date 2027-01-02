@@ -1780,8 +1780,13 @@ func relinkImportedProjects(cfg *config.Config, projects map[string]bool) {
 		if _, err := platform.RunSharedTargetProjection(project, path, installed, Flags.DryRun); err != nil {
 			ui.Bullet("warn", fmt.Sprintf("shared targets: %v", err))
 		}
+		// ONE selection resolve per project (D12/D13). Import holds no
+		// resolved snapshot, so this reads the layer stack read-only
+		// (Frozen) — relinking must never mint a lock, least of all under
+		// --dry-run.
+		sel := lifecycle.EffectiveProjectionSelection(path, nil)
 		for _, p := range installed {
-			_ = p.CreateLinks(project, path)
+			_ = p.CreateLinks(project, path, sel)
 		}
 	}
 }

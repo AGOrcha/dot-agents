@@ -22,33 +22,28 @@
       "minLength": 1
     },
     "skills": {
-      "$ref": "#/$defs/stringList"
+      "$ref": "#/$defs/selectionList",
+      "description": "Skill names selected for this repo. Set-union across the whole value-precedence chain with D13 exclusion tokens; see $defs/selectionList for the evaluation order."
     },
     "rules": {
-      "type": "array",
-      "uniqueItems": true,
-      "items": {
-        "type": "string",
-        "enum": [
-          "global",
-          "project"
-        ]
-      }
+      "$ref": "#/$defs/selectionList",
+      "description": "Rule names selected for this repo — a rule name is the canonical rule file's STEM under ~/.agents/rules/<scope>/ (basename minus .mdc/.md/.txt). Set-union across the whole value-precedence chain with D13 exclusion tokens; see $defs/selectionList. The legacy scope tokens \"global\"/\"project\" are NOT rule names — they leaked in from an early generator. They still validate here, but resolution drops them with a migration warning (D16); `da init` no longer fabricates them."
     },
     "agents": {
-      "$ref": "#/$defs/stringList"
+      "$ref": "#/$defs/selectionList",
+      "description": "Agent names selected for this repo. Set-union across the whole value-precedence chain with D13 exclusion tokens; see $defs/selectionList for the evaluation order."
     },
     "hooks": {
-      "$ref": "#/$defs/stringsOrBool",
-      "description": "Hook projection for this repo. OPTIONAL: omitting the key defers to the config layer stack (an org/team layer pulled in via extends, then product defaults). Present-and-false is NOT the same as absent — it is an explicit repo-local override that wins the layer merge and disables hooks even when an org layer enables them."
+      "$ref": "#/$defs/boolOrSelectionList",
+      "description": "Hook BUNDLE names selected for this repo — the named unit under ~/.agents/hooks/<scope>/, NOT a Claude-Code hook event name (PreToolUse, PostToolUse, …). Event names are an implementation-internal firing vocabulary; resolution drops them with a migration warning (D16). Set-union across the whole value-precedence chain with D13 exclusion tokens; see $defs/selectionList. The bare boolean is the retired pre-D13 form: true resolves as absent silently, false resolves as absent WITH a warning and no longer masks — express a deliberate mask as [\"!*\"]. Omitting the key defers to lower scopes and leaves the projection filter INACTIVE, so hooks project exactly as they did before any selection list existed. `da init` no longer fabricates this key."
     },
     "mcp": {
-      "$ref": "#/$defs/stringsOrBool",
-      "description": "MCP server projection for this repo. OPTIONAL: omitting the key defers to the config layer stack. Present-and-false is an explicit repo-local override that wins the layer merge."
+      "$ref": "#/$defs/boolOrSelectionList",
+      "description": "MCP SERVER names selected for this repo — the keys inside a platform MCP file's servers/mcpServers object. Every contributing scope's server definitions merge BY NAME first (higher precedence wins per name), then this selection filters which merged names render into the platform's MCP artifact (D15). Set-union across the whole value-precedence chain with D13 exclusion tokens; see $defs/selectionList. The bare boolean is the retired pre-D13 form: true resolves as absent silently, false resolves as absent WITH a warning and no longer masks — express a deliberate mask as [\"!*\"]. Omitting the key defers to lower scopes and leaves the projection filter INACTIVE. `da init` no longer fabricates this key."
     },
     "settings": {
       "type": "boolean",
-      "description": "Platform settings projection for this repo. OPTIONAL: omitting the key defers to the config layer stack. Present-and-false is an explicit repo-local override that wins the layer merge."
+      "description": "Declared platform-settings posture for this repo — a plain boolean scalar, deliberately NOT a selection list (there is no per-name settings vocabulary to select over). OPTIONAL: omitting the key defers to the config layer stack. Present-and-false is an explicit repo-local override that wins the layer merge. NOTE: declarative only today — refresh/install project settings from ~/.agents/settings/<scope>/ and do not consult the resolved value."
     },
     "gitignore_projections": {
       "type": "boolean",
@@ -429,6 +424,15 @@
         "minLength": 1
       }
     },
+    "selectionList": {
+      "description": "A name-selection list (D12/D13). Entries are one of three token forms: a plain NAME (adds that name to the accumulated selection), \"!name\" (excludes that specific name), or \"!*\" (masks — clears everything accumulated from lower-precedence scopes). Scopes are evaluated lowest to highest value precedence, carrying one accumulated set; at each scope, in order: (1) an own \"!*\" clears the accumulation, (2) every plain name the scope declares is added, (3) every \"!name\" the scope declares is removed. A higher scope's \"!name\" therefore always wins over a lower scope's inclusion, and a higher scope can always re-include a name a lower scope excluded by listing it plainly. An ABSENT key defers entirely to lower scopes and never activates the filter; an EMPTY list [] is equivalent to absent — it is never a mask. Express a deliberate mask as [\"!*\"]. A single scope declaring both \"name\" and \"!name\" for the same literal name is a validation error at resolve time.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "promptFileRef": {
       "description": "A verifier/reviewer prompt_files entry. Source-aware (config-v2 Q1, Option B): the typed-object form {source,path,version} pins a prompt to a config source; the bare-string legacy form is equivalent to {path:<string>} resolved on the local prompt search path.",
       "oneOf": [
@@ -532,13 +536,14 @@
         }
       }
     },
-    "stringsOrBool": {
+    "boolOrSelectionList": {
+      "description": "Either a selectionList (the current form) or a bare boolean (the RETIRED pre-D13 form, still accepted with a warning and with no cutover date). The boolean no longer masks anything: true resolves as absent, silently — \"everything\" is already what absent means; false resolves as absent WITH a migration warning, because false used to mask and no longer does. Express a deliberate mask as [\"!*\"].",
       "oneOf": [
         {
           "type": "boolean"
         },
         {
-          "$ref": "#/$defs/stringList"
+          "$ref": "#/$defs/selectionList"
         }
       ]
     },

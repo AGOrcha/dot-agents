@@ -65,7 +65,7 @@ func TestCx100CreateLinks_CreateAgentsLinksErrorSurfaces(t *testing.T) {
 	defer swapCodexCreateAgentsLinks(func(*codex, string, string, string) error { return sentinel })()
 
 	c := NewCodex().(*codex)
-	if err := c.CreateLinks("proj", repo); !errors.Is(err, sentinel) {
+	if err := c.CreateLinks("proj", repo, allSelected); !errors.Is(err, sentinel) {
 		t.Fatalf("CreateLinks err = %v, want %v", err, sentinel)
 	}
 }
@@ -78,7 +78,7 @@ func TestCx100CreateLinks_CreateSkillsLinksErrorSurfaces(t *testing.T) {
 	defer swapCodexCreateSkillsLinks(func(*codex, string, string, string) error { return sentinel })()
 
 	c := NewCodex().(*codex)
-	if err := c.CreateLinks("proj", repo); !errors.Is(err, sentinel) {
+	if err := c.CreateLinks("proj", repo, allSelected); !errors.Is(err, sentinel) {
 		t.Fatalf("CreateLinks err = %v, want %v", err, sentinel)
 	}
 }
@@ -112,7 +112,7 @@ func TestCx100WriteRepoHooks_ResolveHookSpecErrorSurfaces(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(projHooks, 0o755) })
 
 	c := NewCodex().(*codex)
-	if err := c.writeRepoHooks("proj", repo, agentsHome); err == nil {
+	if err := c.writeRepoHooks("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("expected writeRepoHooks to surface the resolveHookSpec Stat error")
 	}
 }

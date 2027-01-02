@@ -181,7 +181,7 @@ func (c *codex) Version() string {
 func (c *codex) HasDeprecatedFormat(repoPath string) bool { return false }
 func (c *codex) DeprecatedDetails(repoPath string) string { return "" }
 
-func (c *codex) CreateLinks(project, repoPath string) error {
+func (c *codex) CreateLinks(project, repoPath string, sel config.ProjectionSelection) error {
 	agentsHome := config.AgentsHome()
 
 	if err := c.ensureUserAgents(agentsHome); err != nil {
@@ -212,7 +212,7 @@ func (c *codex) CreateLinks(project, repoPath string) error {
 	}
 
 	// Project hooks → .codex/hooks.json
-	if err := c.createHooksLinks(project, repoPath, agentsHome); err != nil {
+	if err := c.createHooksLinks(project, repoPath, agentsHome, sel.Hooks); err != nil {
 		return err
 	}
 
@@ -330,22 +330,24 @@ func (c *codex) createSkillsLinks(project, repoPath, _ string) error {
 	return nil
 }
 
-func (c *codex) createHooksLinks(project, repoPath, agentsHome string) error {
-	if err := c.writeRepoHooks(project, repoPath, agentsHome); err != nil {
+func (c *codex) createHooksLinks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
+	if err := c.writeRepoHooks(project, repoPath, agentsHome, sel); err != nil {
 		return err
 	}
 	return c.writeUserHomeHooks(project, agentsHome)
 }
 
-func (c *codex) writeRepoHooks(project, repoPath, agentsHome string) error {
+func (c *codex) writeRepoHooks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
 	repoTarget := filepath.Join(repoPath, codexDir, codexHooksJSON)
-	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global", project)
+	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), sel, "global", project)
 	if err != nil {
 		return err
 	}
 	if err := c.io.MkdirAll(filepath.Join(repoPath, codexDir), 0755); err != nil {
 		return err
 	}
+	// D16: the legacy single-file spec carries no canonical bundle name, so it
+	// is grandfathered ALWAYS-ON and deliberately resolved without sel.
 	spec, err := resolveHookSpec(agentsHome, []string{"hooks"}, project, "codex.json", "codex-hooks.json")
 	if err != nil {
 		return err
@@ -362,7 +364,7 @@ func (c *codex) writeRepoHooks(project, repoPath, agentsHome string) error {
 }
 
 func (c *codex) writeUserHomeHooks(project, agentsHome string) error {
-	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global")
+	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), userHomeHookSelection, "global")
 	if err != nil {
 		return err
 	}
@@ -389,7 +391,7 @@ func (c *codex) RemoveLinks(project, repoPath string) error {
 		links.RemoveIfSymlinkUnder(filepath.Join(repoPath, codexAgentsMarkdown), agentsHome),
 		links.RemoveIfSymlinkUnder(filepath.Join(repoPath, codexDir, codexConfigTOML), agentsHome),
 	)
-	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global", project)
+	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), removalHookSelection, "global", project)
 	if err == nil && len(repoBundles) > 0 {
 		_ = removeManagedRenderedHookFile(c.io, repoBundles, filepath.Join(repoPath, codexDir, codexHooksJSON), renderCodexHookConfig)
 	}

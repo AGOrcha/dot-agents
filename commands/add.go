@@ -612,8 +612,12 @@ func createAddLinks(projectName, projectPath string) error {
 		ui.Bullet("warn", fmt.Sprintf("shared targets: %v", err))
 		linkFailures = append(linkFailures, fmt.Sprintf("shared targets: %v", err))
 	}
+	// ONE selection resolve for this project (D12/D13): add holds no resolved
+	// snapshot, so EffectiveProjectionSelection reads the layer stack read-only
+	// (Frozen) — `da add` must not mint a lock as a side effect of linking.
+	sel := lifecycle.EffectiveProjectionSelection(projectPath, nil)
 	for _, p := range addInstalled {
-		if err := p.CreateLinks(projectName, projectPath); err != nil {
+		if err := p.CreateLinks(projectName, projectPath, sel); err != nil {
 			ui.Bullet("warn", fmt.Sprintf("%s: %v", p.DisplayName(), err))
 			linkFailures = append(linkFailures, fmt.Sprintf("%s: %v", p.DisplayName(), err))
 			continue

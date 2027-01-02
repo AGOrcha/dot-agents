@@ -47,6 +47,46 @@ recognized and listed for visibility, but bundle directories are the
 preferred form for new hooks. `da import` and `da refresh` canonicalize
 hook content into this same layout.
 
+### The bundle name is the selection vocabulary
+
+A bundle's **name** — the directory name under `~/.agents/hooks/<scope>/`, or the stem of a
+legacy `<name>.json` — is what a manifest's `hooks` list selects over:
+
+```json
+{ "hooks": ["format-write", "!noisy-linter"] }
+```
+
+Hook **event** names (`PreToolUse`, `Stop`, …) are *not* selection keys. They are an
+implementation-internal firing vocabulary: two unrelated bundles can fire on the same event, so
+an event name cannot identify a specific hook the way a bundle name does. A `hooks` list
+containing event names still loads, but the tokens are dropped with a migration warning on the
+`selection` line of `da config verify`.
+
+`hooks` merges across the whole config layer stack by the token-aware set-union rule documented
+in [Layered Configuration → Token-aware set-union](./LAYERED_CONFIG_GUIDE.md#token-aware-set-union-the-selection-algorithm):
+a plain name adds, `!name` excludes, `!*` masks everything accumulated from lower-precedence
+scopes. The filter **activates only once some scope declares a list** — a project whose chain
+never declares `hooks` renders every bundle it discovers, exactly as before. `da init` no longer
+fabricates a `hooks` list for this reason.
+
+The retired boolean form still loads: `hooks: true` resolves as absent silently, and
+`hooks: false` resolves as absent **with a warning** — it no longer masks anything. Write
+`"hooks": ["!*"]` for a deliberate mask.
+
+De-selecting a bundle is **filter-only**: it stops being rendered into the harness configs, and
+the bundle stays in `~/.agents/hooks/`. `da config verify` lists every present-but-unselected
+bundle so a de-selected hook is never silently invisible.
+
+### Settings-backed hooks are grandfathered always-on
+
+A hook expressed only inside a platform's own settings file
+(`~/.agents/settings/<scope>/claude-code.json`), with no bundle of the same name, is **exempt
+from the selection filter entirely** — it keeps firing even under `"hooks": ["!*"]`. There is no
+deprecation window and no cutover date.
+
+`da config verify` names each one on its `selection` line. Converting it to a named bundle under
+`~/.agents/hooks/<scope>/` is what makes it selectable.
+
 ### Render and import are inverses (the fixed-point rule)
 
 `da refresh` **renders** every enabled bundle into each harness's own config

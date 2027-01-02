@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/AGOrcha/dot-agents/internal/agentslock"
@@ -32,8 +34,11 @@ const (
 	// CategoryScalar: last writer in precedence order wins (the whole value is
 	// replaced). Applies to scalars and, by default, to any uncategorized field.
 	CategoryScalar MergeCategory = iota
-	// CategorySetUnion: arrays representing sets — union with stable order,
-	// dedup by value. Applies to skills, agents, rules.
+	// CategorySetUnion: name-selection lists. They merge across the full
+	// value-precedence chain under the D13 token algorithm (see selection.go),
+	// not a plain union: `!*` masks what lower scopes accumulated and `!name`
+	// excludes one entry. Applies to all five set-kinds — skills, agents,
+	// rules, hooks, mcp (workspace-member-aggregation D12/R7).
 	CategorySetUnion
 	// CategoryMapMerge: object maps — merge by key, recursing into nested maps;
 	// per-key value uses CategoryScalar semantics. Applies to verifier_profiles,
@@ -58,6 +63,8 @@ var fieldCategories = map[string]MergeCategory{
 	"skills":                CategorySetUnion,
 	"agents":                CategorySetUnion,
 	"rules":                 CategorySetUnion,
+	"hooks":                 CategorySetUnion,
+	"mcp":                   CategorySetUnion,
 	"stage_profiles":        CategoryMapMerge,
 	"verifier_profiles":     CategoryMapMerge,
 	"reviewer_profiles":     CategoryMapMerge,
@@ -177,23 +184,11 @@ func resolveSnapshot(layers []ResolvedLayer) (*Snapshot, error) {
 	warnings := []ProvenanceWarning{}
 
 	for _, layer := range layers {
-		if layer.Raw == nil {
-			continue
+		layerWarnings, err := mergeLayer(merged, layer)
+		if err != nil {
+			return nil, err
 		}
-		for k, v := range layer.Raw {
-			// Protected fields may only be set by the repo-local layer. A
-			// lower-precedence (imported / user-local) layer attempting to set
-			// one is dropped with a non-fatal warning.
-			if _, prot := protectedSet[k]; prot && layer.ID != LayerRepoLocal {
-				warnings = append(warnings, ProvenanceWarning{
-					FieldPath:        k,
-					AttemptedByLayer: layer.ID,
-					Outcome:          "dropped",
-				})
-				continue
-			}
-			merged[k] = mergeField(k, merged[k], v)
-		}
+		warnings = append(warnings, layerWarnings...)
 	}
 
 	// §15 D1a policy-authority pass (Phase 1): apply the AUTHORITY-RANK total
@@ -223,6 +218,60 @@ func resolveSnapshot(layers []ResolvedLayer) (*Snapshot, error) {
 	}
 	snap.populateProvenance()
 	return snap, nil
+}
+
+// mergeLayer folds one layer's raw object into merged. Keys are visited in
+// sorted order so the warning stream does not depend on Go's randomized map
+// iteration; the merge result itself is order-independent (keys are distinct
+// within a layer).
+func mergeLayer(merged map[string]any, layer ResolvedLayer) ([]ProvenanceWarning, error) {
+	if layer.Raw == nil {
+		return nil, nil
+	}
+	var warnings []ProvenanceWarning
+	for _, k := range slices.Sorted(maps.Keys(layer.Raw)) {
+		// Protected fields may only be set by the repo-local layer. A
+		// lower-precedence (imported / user-local) layer attempting to set
+		// one is dropped with a non-fatal warning.
+		if _, prot := protectedSet[k]; prot && layer.ID != LayerRepoLocal {
+			warnings = append(warnings, ProvenanceWarning{
+				FieldPath:        k,
+				AttemptedByLayer: layer.ID,
+				Outcome:          "dropped",
+			})
+			continue
+		}
+		if isSelectionKind(k) {
+			w, err := mergeSelectionField(merged, k, layer.ID, layer.Raw[k])
+			if err != nil {
+				return nil, err
+			}
+			warnings = append(warnings, w...)
+			continue
+		}
+		merged[k] = mergeField(k, merged[k], layer.Raw[k])
+	}
+	return warnings, nil
+}
+
+// mergeSelectionField folds one scope's selection declaration into the
+// accumulated set per D13, collecting any D16 accepted-with-warning notices.
+//
+// A scope that contributes nothing — an absent key, an empty list, a retired
+// bool, or a list that was entirely retired vocabulary — leaves merged
+// UNTOUCHED rather than writing a null. That is what keeps those forms from
+// activating the selection filter, and therefore what makes consumption
+// behavior-preserving by construction (D12/R10).
+func mergeSelectionField(merged map[string]any, key, layerID string, raw any) ([]ProvenanceWarning, error) {
+	tokens, warnings, err := normalizeSelectionDeclaration(key, layerID, raw)
+	if err != nil {
+		return nil, fmt.Errorf("layer %q: %w", layerID, err)
+	}
+	if tokens == nil {
+		return warnings, nil
+	}
+	merged[key] = applySelectionTokens(merged[key], tokens)
+	return warnings, nil
 }
 
 // normalizeCollisions guarantees a non-nil slice so the Snapshot marshals
@@ -277,7 +326,7 @@ func (s *Snapshot) protectedFieldProvenance(name string, fp FieldProvenance) Fie
 func mergeField(key string, prev, next any) any {
 	switch fieldCategories[key] {
 	case CategorySetUnion:
-		return unionSlices(prev, next)
+		return mergeSelectionValue(key, prev, next)
 	case CategoryMapMerge:
 		return mergeMaps(prev, next)
 	default:
@@ -287,10 +336,29 @@ func mergeField(key string, prev, next any) any {
 	}
 }
 
+// mergeSelectionValue folds one scope's raw selection declaration into the
+// accumulated set under D13, dropping anything resolveSnapshot has already
+// rejected (a malformed entry) or warned about (a retired form). It is the
+// NON-erroring twin of mergeSelectionField, shared with the explain surface
+// (Snapshot.FieldAt) so the resolved value a user is shown can never disagree
+// with the one projection consumes.
+func mergeSelectionValue(key string, prev, next any) any {
+	tokens, _, err := normalizeSelectionDeclaration(key, "", next)
+	if err != nil || tokens == nil {
+		return prev
+	}
+	return applySelectionTokens(prev, tokens)
+}
+
 // unionSlices unions two JSON arrays of scalars with stable order (prev entries
 // first, then new next entries), deduplicating by value. A non-array next falls
 // back to last-writer-wins; a nil/non-array prev is treated as the empty set, so
 // next is still deduplicated against itself.
+//
+// This is the §15 additive-set primitive the capability-profile engine merges
+// arbitrary leaf arrays with (profile_locks.go mergeCapabilityBundle). Top-level
+// manifest set-kinds do NOT use it — they are name-selection lists and fold
+// through mergeSelectionValue so `!name`/`!*` tokens are honored.
 func unionSlices(prev, next any) any {
 	nextArr, nextOK := next.([]any)
 	if !nextOK {

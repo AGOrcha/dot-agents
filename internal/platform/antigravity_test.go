@@ -95,7 +95,7 @@ func TestAntigravityCreateLinks_FullFixture(t *testing.T) {
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewAntigravity().CreateLinks("proj", repo); err != nil {
+	if err := NewAntigravity().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	for _, name := range []string{antigravitySettingsFile, antigravityMCPFile, antigravityHooksFile} {
@@ -118,7 +118,7 @@ func TestAntigravityCreateLinks_EmptyHomeNoSources(t *testing.T) {
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewAntigravity().CreateLinks("proj", repo); err != nil {
+	if err := NewAntigravity().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks on empty home: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(repo, antigravityDir, antigravitySettingsFile)); !os.IsNotExist(err) {
@@ -153,7 +153,7 @@ func TestAntigravityCreateLinks_RenderedHooksBundle(t *testing.T) {
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewAntigravity().CreateLinks("proj", repo); err != nil {
+	if err := NewAntigravity().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, antigravityDir, antigravityHooksFile))
@@ -230,7 +230,7 @@ func TestAntigravityCreateLinks_MkdirBlocked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, antigravityDir), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewAntigravity().CreateLinks("proj", repo); err == nil {
+	if err := NewAntigravity().CreateLinks("proj", repo, allSelected); err == nil {
 		t.Error("expected error when .antigravity is a regular file")
 	}
 }
@@ -253,7 +253,7 @@ func TestAntigravityCreateLinks_HooksCollectError(t *testing.T) {
 	if err := os.MkdirAll(repo, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewAntigravity().CreateLinks("proj", repo); err == nil {
+	if err := NewAntigravity().CreateLinks("proj", repo, allSelected); err == nil {
 		t.Error("expected error when hooks/global is a regular file")
 	}
 }
@@ -276,7 +276,7 @@ func TestAntigravityWriteHooks_DirectErrorBranches(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, antigravityDir), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.writeRepoHooks("proj", repo, agentsHome); err == nil {
+	if err := a.writeRepoHooks("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Error("writeRepoHooks expected MkdirAll error")
 	}
 

@@ -74,21 +74,25 @@ func TestVerifyLayerShadows(t *testing.T) {
 			wantStatus: map[string]string{"layer-shadows": verifyPass},
 		},
 		{
+			// hooks/mcp sit here, not in the shadow report: D12/R7 moved them
+			// from scalar to the name-selection model, so a repo-local list is
+			// a contribution to the union rather than a value that shadows the
+			// stack below it.
 			name:       "non-scalar keys are exempt because they combine rather than shadow",
-			repo:       map[string]any{"skills": []any{"a"}, "features": map[string]any{"beta": "on"}, "sources": []any{map[string]any{"type": "local"}}},
-			below:      map[string]any{"skills": []any{"a"}, "features": map[string]any{"beta": "on"}, "sources": []any{map[string]any{"type": "local"}}},
+			repo:       map[string]any{"skills": []any{"a"}, "hooks": []any{"fmt"}, "mcp": []any{"srv"}, "features": map[string]any{"beta": "on"}, "sources": []any{map[string]any{"type": "local"}}},
+			below:      map[string]any{"skills": []any{"a"}, "hooks": []any{"fmt"}, "mcp": []any{"srv"}, "features": map[string]any{"beta": "on"}, "sources": []any{map[string]any{"type": "local"}}},
 			wantNames:  []string{"layer-shadows"},
 			wantStatus: map[string]string{"layer-shadows": verifyPass},
 		},
 		{
 			name:      "multiple shadows are reported per key in sorted order",
-			repo:      map[string]any{"hooks": false, "mcp": false, "settings": false},
-			below:     map[string]any{"hooks": false, "mcp": true, "settings": false},
-			wantNames: []string{"shadow:hooks", "shadow:mcp", "shadow:settings"},
+			repo:      map[string]any{"gitignore_projections": false, "settings": false, "work_tracking": map[string]any{"backend": "local"}},
+			below:     map[string]any{"gitignore_projections": false, "settings": true, "work_tracking": map[string]any{"backend": "git-ref"}},
+			wantNames: []string{"shadow:gitignore_projections", "shadow:settings", "shadow:work_tracking"},
 			wantStatus: map[string]string{
-				"shadow:hooks":    verifyWarn,
-				"shadow:mcp":      verifyPass,
-				"shadow:settings": verifyWarn,
+				"shadow:gitignore_projections": verifyWarn,
+				"shadow:settings":              verifyPass,
+				"shadow:work_tracking":         verifyPass,
 			},
 		},
 		{

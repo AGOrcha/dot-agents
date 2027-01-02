@@ -195,13 +195,22 @@ func runInstall(strict bool, deps InstallDeps, opts installOptions) error {
 	if err != nil {
 		return err
 	}
-	// ProjectOwnedSources, not rc.Sources: the bare default-home `local` entry
-	// (synthesized by LoadAgentsRC for a manifest that declares none, or
-	// committed by a pre-fix generate pass) names the user's own ~/.agents home,
-	// which linkInstallResources already appends as the canonical store. Passing
-	// it here would resolve that home a second time as if the project declared
-	// it. Authored roots — git/http/oci, or a path-bearing local — are kept.
-	resolvedSources, err := resolveInstallSources(rc.ProjectOwnedSources(), strict, deps)
+	// ONE effective-config read per install. Both the resource set and the
+	// resource SOURCE roots come from this snapshot, so they can never
+	// disagree about which layer stack is in force.
+	snap := installSnapshot(projectPath, ensureRes)
+	// Resolve roots from the provenance-preserving source PLAN, not from the
+	// raw repo `sources` and not from Effective.Sources. The raw list omits
+	// every source an org/team layer declared — so install could select an
+	// inherited skill name it had no root to fetch from — while
+	// Effective.Sources is ordered-replace and discards that ancestry
+	// entirely. The plan keeps both halves: inherited roots are searched, and
+	// user-scope/default-home roots are excluded from project materialization.
+	plan, err := installSourcePlan(rc, snap)
+	if err != nil {
+		return err
+	}
+	resolvedSources, err := resolveInstallSources(plan.ProjectSources(), strict, deps)
 	if err != nil {
 		return err
 	}
@@ -211,19 +220,17 @@ func runInstall(strict bool, deps InstallDeps, opts installOptions) error {
 	// rc) is what materializes transitively-inherited resources
 	// (config-transitive-layering). Effective ⊇ the flat rc's skills/agents.
 	resolvedManifest := rc
-	switch {
-	case ensureRes != nil:
-		resolvedManifest = &ensureRes.Snapshot.Effective
-	case Flags.DryRun:
-		// Dry-run writes no lock (ensureRes is nil), but the PREVIEW must still
-		// reflect the effective/layered config, not the flat manifest. Resolve
-		// read-only from the committed lock (Frozen — no write, no fetch); a
-		// project with no lock yet has nothing to preview, so fall back to rc.
-		if ro, roErr := config.EnsureResolved(projectPath, config.EnsureOpts{Frozen: true}); roErr == nil {
-			resolvedManifest = &ro.Snapshot.Effective
-		}
+	if snap != nil {
+		resolvedManifest = &snap.Effective
 	}
 	if err := linkInstallResources(projectName, resolvedManifest, resolvedSources, strict, deps); err != nil {
+		return err
+	}
+	// D14: the inverse half of the same pass. Linking materialized the names
+	// the selection KEEPS; this prunes the project-scope bucket copies it
+	// DROPS, but only the ones provenance proves re-materializable from the
+	// roots just used above.
+	if err := pruneDeselectedResources(projectName, projectPath, snap, resolvedSources); err != nil {
 		return err
 	}
 	if err := ensureInstallProjectDirs(projectName); err != nil {
@@ -238,10 +245,10 @@ func runInstall(strict bool, deps InstallDeps, opts installOptions) error {
 		return err
 	}
 
-	if err := createInstallPlatformLinks(projectName, projectPath, opts, packagesUnits, packagesParticipated); err != nil {
+	if err := createInstallPlatformLinks(projectName, projectPath, snap, opts, packagesUnits, packagesParticipated); err != nil {
 		return err
 	}
-	ensureManagedGitignoreForInstall(projectPath, deps)
+	ensureManagedGitignoreForInstall(projectPath, snap, deps)
 	if err := finalizeInstall(projectName, projectPath, opts); err != nil {
 		return err
 	}
@@ -280,6 +287,50 @@ func ensureInstallResolved(projectPath string) (*config.EnsureResult, error) {
 	}
 	ui.Bullet("ok", "Config lock current")
 	return res, nil
+}
+
+// installSnapshot returns the ONE effective-config snapshot this install run
+// reads from, or nil when no layered view can be produced.
+//
+// The real run already has it: ensureInstallResolved resolved (and, when
+// stale, rewrote) the lock. A dry-run resolved nothing, but its PREVIEW must
+// still describe the layered config rather than the flat manifest — so it
+// resolves read-only from the committed lock (Frozen: no write, no fetch),
+// which is also why a dry-run over a project that has never been resolved
+// simply gets nil and falls back to the raw manifest.
+//
+// Centralizing the access mode here is deliberate: every downstream consumer
+// (resource set, source plan, managed .gitignore) takes this snapshot instead
+// of calling EnsureResolved on its own, so no consumer can accidentally
+// promote a dry-run into a lock write or disagree about the layer stack.
+func installSnapshot(projectPath string, ensureRes *config.EnsureResult) *config.Snapshot {
+	if ensureRes != nil {
+		return ensureRes.Snapshot
+	}
+	if !Flags.DryRun {
+		return nil
+	}
+	ro, err := config.EnsureResolved(projectPath, config.EnsureOpts{Frozen: true})
+	if err != nil {
+		return nil
+	}
+	return ro.Snapshot
+}
+
+// installSourcePlan produces the provenance-preserving resource-source plan
+// install materializes project skills/agents from: every root the resolved
+// layer stack made reachable (including the ones only an org/team layer
+// declares), minus the roots that belong to the user's machine rather than to
+// the project.
+//
+// Without a snapshot (dry-run before the first resolve) the repo's own
+// declarations are classified under the same rules, so the preview never
+// resolves a root the real install would refuse.
+func installSourcePlan(rc *config.AgentsRC, snap *config.Snapshot) (config.ResourceSourcePlan, error) {
+	if snap == nil {
+		return config.RepoResourceSourcePlan(rc), nil
+	}
+	return snap.ResourceSourcePlan()
 }
 
 // hydrateInstallPackages runs pass 2 (H9/H13) after pass-1 config resolution
@@ -366,8 +417,10 @@ func linkInstallResources(projectName string, rc *config.AgentsRC, resolvedSourc
 	// Canonical resources live in the home store (~/.agents/<bucket>/<scope>/), so
 	// it is ALWAYS a valid resource source alongside any resolved project/layer
 	// sources — a skill/agent supplied by an extends layer (or by `da promote`)
-	// resolves from home even when the manifest also declares sources.
-	sources := append(append([]string{}, resolvedSources...), config.AgentsHome())
+	// resolves from home even when the manifest also declares sources. The D14
+	// prune reads the identical list (installResourceRoots), which is what makes
+	// every entry it removes provably re-linkable by this same pass.
+	sources := installResourceRoots(resolvedSources)
 	if err := linkInstallResourceList("skills", "skill", rc.Skills, projectName, sources, strict, deps); err != nil {
 		return err
 	}
@@ -432,11 +485,17 @@ func RegisterInstallProject(projectName, projectPath string, deps InstallDeps) e
 	return nil
 }
 
-func createInstallPlatformLinks(projectName, projectPath string, opts installOptions, units []platform.ResolvedUnit, packagesParticipated bool) error {
-	return createInstallPlatformLinksFor(projectName, projectPath, platform.All(), opts, units, packagesParticipated)
+func createInstallPlatformLinks(projectName, projectPath string, snap *config.Snapshot, opts installOptions, units []platform.ResolvedUnit, packagesParticipated bool) error {
+	return createInstallPlatformLinksFor(projectName, projectPath, snap, platform.All(), opts, units, packagesParticipated)
 }
 
-func createInstallPlatformLinksFor(projectName, projectPath string, platforms []platform.Platform, opts installOptions, units []platform.ResolvedUnit, packagesParticipated bool) error {
+// createInstallPlatformLinksFor resolves the projection name-selection ONCE
+// for this project (D12/D13) and hands the same value to every platform, so
+// the platforms in one install can never disagree about which hook bundles,
+// rules, and MCP servers the layer stack selected. snap is the snapshot
+// install already resolved (installSnapshot); a nil one makes
+// EffectiveProjectionSelection fall back to a read-only Frozen resolve.
+func createInstallPlatformLinksFor(projectName, projectPath string, snap *config.Snapshot, platforms []platform.Platform, opts installOptions, units []platform.ResolvedUnit, packagesParticipated bool) error {
 	ui.Section("Creating platform links")
 	config.SetWindowsMirrorContext(projectPath)
 
@@ -444,8 +503,9 @@ func createInstallPlatformLinksFor(projectName, projectPath string, platforms []
 		return err
 	}
 
+	sel := EffectiveProjectionSelection(projectPath, snap)
 	for _, p := range platforms {
-		if err := createInstallPlatformLink(p, projectName, projectPath); err != nil {
+		if err := createInstallPlatformLink(p, projectName, projectPath, sel); err != nil {
 			return err
 		}
 	}
@@ -493,7 +553,7 @@ func runInstallSharedTargetsFor(projectName, projectPath string, platforms []pla
 
 // createInstallPlatformLink refreshes (or skips) the link bundle for a
 // single platform during install, honoring verbose / dry-run flags.
-func createInstallPlatformLink(p platform.Platform, projectName, projectPath string) error {
+func createInstallPlatformLink(p platform.Platform, projectName, projectPath string, sel config.ProjectionSelection) error {
 	if !p.IsInstalled() {
 		if Flags.Verbose {
 			ui.Skip(p.DisplayName() + " (not installed)")
@@ -504,7 +564,7 @@ func createInstallPlatformLink(p platform.Platform, projectName, projectPath str
 		ui.DryRun("refresh " + p.DisplayName() + " links")
 		return nil
 	}
-	if err := p.CreateLinks(projectName, projectPath); err != nil {
+	if err := p.CreateLinks(projectName, projectPath, sel); err != nil {
 		return fmt.Errorf("%s links: %w", p.DisplayName(), err)
 	}
 	ui.Bullet("ok", p.DisplayName()+" links created")
@@ -522,11 +582,15 @@ func createInstallPlatformLink(p platform.Platform, projectName, projectPath str
 // set (platform.EnabledPlatforms) — the same input refresh uses — so install and
 // refresh converge on a byte-identical block instead of fighting over it.
 //
+// The knob is read from the snapshot install already resolved (installSnapshot)
+// so a `gitignore_projections: false` that only an org/team layer declares is
+// honored here exactly as `da config explain` reports it.
+//
 // Non-fatal by design, matching refresh: a repo whose .gitignore cannot be
 // written (read-only tree, exotic permissions) is a fully working install with
 // noisier `git status`, not a failed one, so this warns and returns rather than
 // unwinding the install.
-func ensureManagedGitignoreForInstall(projectPath string, deps InstallDeps) {
+func ensureManagedGitignoreForInstall(projectPath string, snap *config.Snapshot, deps InstallDeps) {
 	if Flags.DryRun {
 		ui.DryRun("Update dot-agents managed .gitignore block")
 		return
@@ -536,7 +600,7 @@ func ensureManagedGitignoreForInstall(projectPath string, deps InstallDeps) {
 		ui.Bullet("warn", fmt.Sprintf("managed .gitignore: loading config: %v", err))
 		return
 	}
-	line, err := MaintainManagedGitignore(projectPath, platform.EnabledPlatforms(cfg))
+	line, err := MaintainManagedGitignore(projectPath, platform.EnabledPlatforms(cfg), snap)
 	if err != nil {
 		ui.Bullet("warn", fmt.Sprintf("managed .gitignore: %v", err))
 		return
@@ -634,20 +698,39 @@ func runInstallGenerate(deps InstallDeps, opts installOptions) error {
 }
 
 // describeStringsOrBool renders an optional hooks/mcp declaration for the
-// --dry-run preview. A nil pointer means the key will be OMITTED from the
-// manifest (deferring to the layer stack), which is materially different from
-// an explicit `false`, so the preview must not collapse the two.
+// --dry-run preview. Those keys are name-selection lists now (D12/D13), so the
+// preview has four materially different realities to keep apart:
+//
+//   - ABSENT (nil pointer): the key will be omitted from the manifest and the
+//     answer comes from the layer stack.
+//   - A DECLARED list: the names and `!name`/`!*` tokens this manifest
+//     contributes to the merge — the only form that can activate the filter.
+//   - A DECLARED but EMPTY list: a real declaration that contributes nothing,
+//     which D12 defines as equivalent to absent (an empty list never masks and
+//     never activates the filter; `!*` is how you select nothing).
+//   - The RETIRED bool form (Names == nil alongside All): still parsed and
+//     round-tripped so an untouched manifest is never silently rewritten, but
+//     no longer consumed — D16 resolves it as absent.
+//
+// Collapsing any pair of those would leave a user reviewing
+// `da install --generate --dry-run` unable to tell which one they are about to
+// get — the retired `false` in particular looks like a mask and is not one.
 func describeStringsOrBool(s *config.StringsOrBool) string {
-	if s == nil {
+	switch {
+	case s == nil:
 		return "(absent — inherited from config layers)"
+	case s.Names == nil:
+		return fmt.Sprintf("%v (retired bool form — ignored, resolves as absent)", s.All)
+	case len(s.Names) == 0:
+		return "[] (empty selection list — equivalent to absent)"
+	default:
+		return fmt.Sprintf("%v (selection list)", s.Names)
 	}
-	if len(s.Names) > 0 {
-		return fmt.Sprintf("%v", s.Names)
-	}
-	return fmt.Sprintf("%v", s.All)
 }
 
-// describeOptionalBool is the bool analog of describeStringsOrBool.
+// describeOptionalBool renders `settings`, which stayed a plain scalar knob
+// rather than becoming a selection list. Absent must still be rendered
+// distinctly from an explicit false: only the latter wins the layer merge.
 func describeOptionalBool(b *bool) string {
 	if b == nil {
 		return "(absent — inherited from config layers)"
@@ -700,8 +783,35 @@ func resolveSourceRoot(src config.Source, deps InstallDeps) (string, error) {
 		ui.Bullet("ok", "Git source: "+src.URL)
 		return cacheDir, nil
 	default:
-		ui.Bullet("warn", fmt.Sprintf("Unknown source type '%s' — skipping", src.Type))
+		// `http` and `oci` are legitimate CONFIG-LAYER source kinds (§15 D13):
+		// a layer can declare one purely to fetch a nested layer, and since the
+		// source plan now surfaces inherited declarations, install SEES those
+		// for the first time. They resolve to a fetched blob, not to a resource
+		// tree, so there is no root to search — but that is a declaration
+		// install cannot use, NOT a broken install, so it must not fail the run
+		// (and must not fail `--strict`, which is about unresolved RESOURCES).
+		//
+		// It is still named explicitly, with the source's identity, because a
+		// silently ignored root is exactly how an inherited skill turns into an
+		// unexplained "not found in any source". If a resource really did live
+		// behind it, the resource lookup fails next with an actionable message.
+		ui.Bullet("warn", fmt.Sprintf("Source %s (type '%s') cannot supply project resources — skipping", describeSourceIdentity(src), src.Type))
 		return "", nil
+	}
+}
+
+// describeSourceIdentity renders the most identifying thing a source declares,
+// so a skip line points at a specific declaration rather than just its kind.
+func describeSourceIdentity(src config.Source) string {
+	switch {
+	case src.ID != "":
+		return "'" + src.ID + "'"
+	case src.URL != "":
+		return src.URL
+	case src.Path != "":
+		return config.DisplayPath(src.Path)
+	default:
+		return "(unnamed)"
 	}
 }
 

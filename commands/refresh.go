@@ -434,10 +434,21 @@ func refreshOneProject(name, path string, enabledPlatforms, installedEnabled []p
 	} else if runSharedTargetsForRefresh(name, path, installedEnabled, packagesUnits, packagesParticipated) {
 		projectFailed = true
 	}
-	if recreatePlatformLinks(name, path, enabledPlatforms) {
+	// ONE selection resolve per project: pass-1's snapshot already describes
+	// the layer stack, so the per-platform loop below filters against the same
+	// value `da config explain` would report, without re-resolving per
+	// platform. Mirrors how ensureManagedGitignoreForRefresh consumes
+	// ensureRes; a nil ensureRes (dry-run or a pass-1 failure) falls back to
+	// EffectiveProjectionSelection's read-only Frozen resolve.
+	var ensureSnap *config.Snapshot
+	if ensureRes != nil {
+		ensureSnap = ensureRes.Snapshot
+	}
+	sel := lifecycle.EffectiveProjectionSelection(path, ensureSnap)
+	if recreatePlatformLinks(name, path, enabledPlatforms, sel) {
 		projectFailed = true
 	}
-	if ensureManagedGitignoreForRefresh(path, enabledPlatforms) {
+	if ensureManagedGitignoreForRefresh(path, enabledPlatforms, ensureRes) {
 		projectFailed = true
 	}
 	return projectFailed
@@ -459,13 +470,22 @@ func refreshOneProject(name, path string, enabledPlatforms, installedEnabled []p
 //
 // The knob check and write/remove decision are shared with `da install` via
 // lifecycle.MaintainManagedGitignore, so the two commands cannot leave different
-// blocks behind on the same repo.
-func ensureManagedGitignoreForRefresh(path string, enabledPlatforms []platform.Platform) bool {
+// blocks behind on the same repo. ensureRes is pass-1's already-resolved
+// snapshot: the knob is read from the LAYERED effective config, so an org/team
+// layer that sets `gitignore_projections: false` retracts the block on a repo
+// that never mentions the key. A nil ensureRes (pass-1 could not resolve) makes
+// MaintainManagedGitignore fall back to a read-only Frozen resolve rather than
+// to the flat manifest — see EffectiveGitignoreProjections.
+func ensureManagedGitignoreForRefresh(path string, enabledPlatforms []platform.Platform, ensureRes *config.EnsureResult) bool {
 	if Flags.DryRun {
 		ui.DryRun("Update dot-agents managed .gitignore block")
 		return false
 	}
-	line, err := lifecycle.MaintainManagedGitignore(path, enabledPlatforms)
+	var snap *config.Snapshot
+	if ensureRes != nil {
+		snap = ensureRes.Snapshot
+	}
+	line, err := lifecycle.MaintainManagedGitignore(path, enabledPlatforms, snap)
 	if err != nil {
 		ui.Bullet("warn", fmt.Sprintf("managed .gitignore: %v", err))
 		return true
@@ -562,8 +582,11 @@ func runSharedTargetsForRefresh(name, path string, installedEnabled []platform.P
 }
 
 // recreatePlatformLinks re-runs CreateLinks for every enabled+installed
-// platform. Returns true when any platform's CreateLinks failed.
-func recreatePlatformLinks(name, path string, enabledPlatforms []platform.Platform) bool {
+// platform, filtering the projection through the project's resolved
+// hooks/rules/MCP name selection (D12/D13). sel is resolved once per project by
+// the caller, never per platform, so no two platforms in one refresh can see a
+// different selection. Returns true when any platform's CreateLinks failed.
+func recreatePlatformLinks(name, path string, enabledPlatforms []platform.Platform, sel config.ProjectionSelection) bool {
 	failed := false
 	for _, p := range enabledPlatforms {
 		if !p.IsInstalled() {
@@ -574,7 +597,7 @@ func recreatePlatformLinks(name, path string, enabledPlatforms []platform.Platfo
 			ui.DryRun("Refresh " + p.DisplayName() + " links")
 			continue
 		}
-		if err := p.CreateLinks(name, path); err != nil {
+		if err := p.CreateLinks(name, path, sel); err != nil {
 			ui.Bullet("warn", fmt.Sprintf("%s: %v", p.DisplayName(), err))
 			failed = true
 			continue

@@ -146,11 +146,15 @@ func TestMergeFieldCategories(t *testing.T) {
 			want: "new",
 		},
 		{
-			name: "set union falls back to replace when next is not array",
+			// A malformed selection declaration contributes nothing rather than
+			// replacing the accumulated set: the resolver already rejects it
+			// fatally, and the explain fold must not show a value the effective
+			// config cannot have (D12/D13).
+			name: "set union ignores a non-array declaration",
 			key:  "skills",
 			prev: []any{"a"},
 			next: "scalar",
-			want: "scalar",
+			want: []any{"a"},
 		},
 		{
 			name: "map merge falls back to replace when next is not object",
@@ -175,6 +179,15 @@ func TestUnionSlicesNonArrayPrev(t *testing.T) {
 	got := unionSlices("scalar", []any{"a"})
 	if !reflect.DeepEqual(got, []any{"a"}) {
 		t.Errorf("got %#v", got)
+	}
+}
+
+// TestUnionSlicesNonArrayNext covers the §15 primitive's last-writer-wins
+// escape hatch: a capability leaf that stops being an array in a higher-
+// precedence profile replaces the accumulated set rather than being dropped.
+func TestUnionSlicesNonArrayNext(t *testing.T) {
+	if got := unionSlices([]any{"a"}, "scalar"); got != "scalar" {
+		t.Errorf("got %#v, want %q", got, "scalar")
 	}
 }
 

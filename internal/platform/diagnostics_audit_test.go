@@ -96,20 +96,20 @@ func TestCursorPrintAudit_HealthyUnlinkedLocalAndMCP(t *testing.T) {
 	}
 }
 
-// TestCursorPrintAudit_MCPLocalAndNotLinked covers the regular-file (hard
-// link or local file) and absent (not linked) mcp.json branches plus the
+// TestCursorPrintAudit_MCPRenderedAndNotLinked covers the regular-file
+// (rendered or local file) and absent (not linked) mcp.json branches plus the
 // "(no rules)" empty rules-dir branch.
-func TestCursorPrintAudit_MCPLocalAndNotLinked(t *testing.T) {
+func TestCursorPrintAudit_MCPRenderedAndNotLinked(t *testing.T) {
 	tmp := t.TempDir()
 	agentsHome := filepath.Join(tmp, ".agents")
 	os.MkdirAll(agentsHome, 0755)
 
-	// Regular-file mcp.json → "hard link or local file" + empty rules dir.
+	// Regular-file mcp.json → "rendered or local file" + empty rules dir.
 	local := filepath.Join(tmp, "local")
 	os.MkdirAll(filepath.Join(local, ".cursor", "rules"), 0755)
 	os.WriteFile(filepath.Join(local, ".cursor", "mcp.json"), []byte("{}"), 0644)
 	out := auditOf(t, NewCursor(), "local", local, agentsHome)
-	if !strings.Contains(out, "hard link or local file") || !strings.Contains(out, "(no rules)") {
+	if !strings.Contains(out, "rendered or local file") || !strings.Contains(out, "(no rules)") {
 		t.Errorf("local mcp / no-rules lines missing: %q", out)
 	}
 

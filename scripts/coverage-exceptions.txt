@@ -1,7 +1,7 @@
 # coverage-gate per-file exceptions allowlist
 #
 # === RATCHET ===
-# ratchet-max-entries: 179
+# ratchet-max-entries: 178
 # The coverage gate fails if the allowlist grows above this number.
 # To add a new entry: prove there is no test-driven path to the threshold,
 # bump this line in the same commit, and include the rationale in PR review.
@@ -176,7 +176,6 @@ internal/kg/registry/ref.go                                  # [100-target-basel
 internal/links/links.go                                      # [100-target-baseline] 96.95% on PR #391 merged multi-OS baseline; scope behavior-driven tests to reach 100%
 internal/platform/antigravity.go                             # [100-target-baseline] 97.67% on PR #391 merged multi-OS baseline; scope behavior-driven tests to reach 100%
 internal/platform/claude.go                                  # [100-target-baseline] 95.77% on PR #391 merged multi-OS baseline; scope behavior-driven tests to reach 100%
-internal/platform/codex.go                                   # [100-target-baseline] 96.19% on PR #391 merged multi-OS baseline; scope behavior-driven tests to reach 100%
 internal/platform/copilot.go                                 # [100-target-baseline] 95.27% on PR #391 merged multi-OS baseline; scope behavior-driven tests to reach 100%
 internal/platform/hooks.go                                   # [100-target-baseline] 95.69% on PR #391 merged multi-OS baseline; scope behavior-driven tests to reach 100%
 internal/platform/resource_plan.go                           # [100-target-baseline] 96.36% on PR #391 merged multi-OS baseline; scope behavior-driven tests to reach 100%

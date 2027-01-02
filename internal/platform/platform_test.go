@@ -46,7 +46,7 @@ func TestOpenCodeCreateLinksUsesCanonicalAgents(t *testing.T) {
 	if err := CollectAndExecuteSharedTargetPlan("proj", repo, []Platform{NewOpenCode()}); err != nil {
 		t.Fatalf("CollectAndExecuteSharedTargetPlan: %v", err)
 	}
-	if err := NewOpenCode().CreateLinks("proj", repo); err != nil {
+	if err := NewOpenCode().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks failed: %v", err)
 	}
 
@@ -86,7 +86,7 @@ func TestCodexCreateLinksEmitsProjectAndUserHooks(t *testing.T) {
 	if err := CollectAndExecuteSharedTargetPlan("proj", repo, []Platform{NewCodex()}); err != nil {
 		t.Fatalf("CollectAndExecuteSharedTargetPlan: %v", err)
 	}
-	if err := NewCodex().CreateLinks("proj", repo); err != nil {
+	if err := NewCodex().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks failed: %v", err)
 	}
 

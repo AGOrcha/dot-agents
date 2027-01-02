@@ -72,15 +72,15 @@ func (a *antigravity) Version() string {
 func (a *antigravity) HasDeprecatedFormat(_ string) bool { return false }
 func (a *antigravity) DeprecatedDetails(_ string) string { return "" }
 
-func (a *antigravity) CreateLinks(project, repoPath string) error {
+func (a *antigravity) CreateLinks(project, repoPath string, sel config.ProjectionSelection) error {
 	agentsHome := config.AgentsHome()
 	if err := a.createScopedJSONLink(project, repoPath, agentsHome, "settings", antigravitySettingsFile); err != nil {
 		return err
 	}
-	if err := a.createScopedJSONLink(project, repoPath, agentsHome, "mcp", antigravityMCPFile); err != nil {
+	if err := a.createMCPConfig(project, repoPath, agentsHome, sel.MCP); err != nil {
 		return err
 	}
-	if err := a.createHooksLinks(project, repoPath, agentsHome); err != nil {
+	if err := a.createHooksLinks(project, repoPath, agentsHome, sel.Hooks); err != nil {
 		return err
 	}
 	// .antigravity/skills/ and .antigravity/agents/ are emitted by
@@ -91,10 +91,12 @@ func (a *antigravity) CreateLinks(project, repoPath string) error {
 
 // createScopedJSONLink managed-replaces a single repo-local JSON config file
 // (.antigravity/<destName>) from the canonical scoped source under
-// ~/.agents/<bucket>/<scope>/antigravity.json. Mirrors cursor.createSettingsLinks
-// / createMCPLinks: a hard link at a fixed owned path, routed through the
+// ~/.agents/<bucket>/<scope>/antigravity.json. Mirrors cursor.createSettingsLinks:
+// a hard link at a fixed owned path, routed through the
 // Replacing variant so a stale managed link is relinked idempotently and a
 // genuine user file is preserved as a sidecar backup.
+//
+// The mcp bucket no longer goes through here — see createMCPConfig.
 func (a *antigravity) createScopedJSONLink(project, repoPath, agentsHome, bucket, destName string) error {
 	if err := a.io.MkdirAll(filepath.Join(repoPath, antigravityDir), 0755); err != nil {
 		return err
@@ -106,22 +108,36 @@ func (a *antigravity) createScopedJSONLink(project, repoPath, agentsHome, bucket
 	return links.HardlinkReplacing(src, filepath.Join(repoPath, antigravityDir, destName), backupSidecar)
 }
 
-func (a *antigravity) createHooksLinks(project, repoPath, agentsHome string) error {
-	if err := a.writeRepoHooks(project, repoPath, agentsHome); err != nil {
+// createMCPConfig renders .antigravity/mcp_config.json from the merged,
+// filtered MCP resolution (D15/R9) rather than hard-linking a single scope's
+// antigravity.json. The .antigravity/ mkdir stays unconditional, matching
+// createScopedJSONLink's prior behavior for this path.
+func (a *antigravity) createMCPConfig(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
+	if err := a.io.MkdirAll(filepath.Join(repoPath, antigravityDir), 0755); err != nil {
+		return err
+	}
+	return writeMCPArtifact(a.io, agentsHome, project,
+		filepath.Join(repoPath, antigravityDir, antigravityMCPFile), antigravityMCPCandidates, sel)
+}
+
+func (a *antigravity) createHooksLinks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
+	if err := a.writeRepoHooks(project, repoPath, agentsHome, sel); err != nil {
 		return err
 	}
 	return a.writeUserHomeHooks(project, agentsHome)
 }
 
-func (a *antigravity) writeRepoHooks(project, repoPath, agentsHome string) error {
+func (a *antigravity) writeRepoHooks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
 	repoTarget := filepath.Join(repoPath, antigravityDir, antigravityHooksFile)
-	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, a.ID(), "global", project)
+	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, a.ID(), sel, "global", project)
 	if err != nil {
 		return err
 	}
 	if err := a.io.MkdirAll(filepath.Join(repoPath, antigravityDir), 0755); err != nil {
 		return err
 	}
+	// D16: the legacy single-file spec carries no canonical bundle name, so it
+	// is grandfathered ALWAYS-ON and deliberately resolved without sel.
 	spec, err := resolveHookSpec(agentsHome, []string{"hooks"}, project, antigravityJSON)
 	if err != nil {
 		return err
@@ -138,7 +154,7 @@ func (a *antigravity) writeRepoHooks(project, repoPath, agentsHome string) error
 }
 
 func (a *antigravity) writeUserHomeHooks(project, agentsHome string) error {
-	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, a.ID(), "global")
+	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, a.ID(), userHomeHookSelection, "global")
 	if err != nil {
 		return err
 	}
@@ -161,7 +177,8 @@ func (a *antigravity) RemoveLinks(project, repoPath string) error {
 	agentsHome := config.AgentsHome()
 	return errors.Join(
 		a.removeScopedJSONLink(repoPath, agentsHome, project, "settings", antigravitySettingsFile),
-		a.removeScopedJSONLink(repoPath, agentsHome, project, "mcp", antigravityMCPFile),
+		removeMCPArtifact(a.io, agentsHome, project,
+			filepath.Join(repoPath, antigravityDir, antigravityMCPFile), antigravityMCPCandidates),
 		a.removeHooksLink(project, repoPath, agentsHome),
 		a.removeSharedMirrorDir(repoPath, agentsHome, "skills"),
 		a.removeSharedMirrorDir(repoPath, agentsHome, "agents"),
@@ -178,7 +195,7 @@ func (a *antigravity) removeScopedJSONLink(repoPath, agentsHome, project, bucket
 
 func (a *antigravity) removeHooksLink(project, repoPath, agentsHome string) error {
 	hooksFilePath := filepath.Join(repoPath, antigravityDir, antigravityHooksFile)
-	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, a.ID(), "global", project)
+	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, a.ID(), removalHookSelection, "global", project)
 	if err == nil && len(repoBundles) > 0 {
 		_ = removeManagedRenderedHookFile(a.io, repoBundles, hooksFilePath, renderAntigravityHookConfig)
 	}

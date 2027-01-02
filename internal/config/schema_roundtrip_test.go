@@ -610,6 +610,67 @@ func TestSchemaValidate_RejectsPackagesWithoutVersion(t *testing.T) {
 	}
 }
 
+// TestSchemaValidate_SelectionTokensAcrossAllFiveKinds confirms the D13 token
+// vocabulary — a plain name, `!name`, and the `!*` mask — validates for every
+// one of the five set-kinds, which is the whole point of pointing skills,
+// agents, rules, hooks, and mcp at one shared $defs/selectionList.
+func TestSchemaValidate_SelectionTokensAcrossAllFiveKinds(t *testing.T) {
+	sch := compileAgentsRCSchema(t)
+	tokens := []any{"a", "!b", SelectionMaskToken}
+	doc := map[string]any{
+		"version": 2,
+		"skills":  tokens,
+		"agents":  tokens,
+		"rules":   tokens,
+		"hooks":   tokens,
+		"mcp":     tokens,
+	}
+	if err := sch.Validate(doc); err != nil {
+		t.Fatalf("selection tokens must validate for all five set-kinds: %v", err)
+	}
+}
+
+// TestSchemaValidate_AcceptsGrandfatheredLegacyForms confirms the schema does
+// NOT hard-reject what D16 grandfathers: a bool on hooks/mcp, and a retired
+// rules scope token. Both are accepted-with-warning at RESOLVE time, so
+// rejecting them at schema time would break an old manifest outright.
+func TestSchemaValidate_AcceptsGrandfatheredLegacyForms(t *testing.T) {
+	sch := compileAgentsRCSchema(t)
+	for _, doc := range []map[string]any{
+		{"version": 2, "hooks": false, "mcp": true},
+		{"version": 2, "rules": []any{"project"}},
+		{"version": 2, "rules": []any{"global"}},
+	} {
+		if err := sch.Validate(doc); err != nil {
+			t.Fatalf("grandfathered legacy form %v must still validate: %v", doc, err)
+		}
+	}
+}
+
+// TestSchemaValidate_RejectsEmptySelectionEntry confirms the shared
+// selectionList still enforces its minimal shape: an empty-string entry is
+// never a name, an exclusion, or a mask.
+func TestSchemaValidate_RejectsEmptySelectionEntry(t *testing.T) {
+	sch := compileAgentsRCSchema(t)
+	for _, kind := range []string{"skills", "agents", "rules", "hooks", "mcp"} {
+		doc := map[string]any{"version": 2, kind: []any{""}}
+		if err := sch.Validate(doc); err == nil {
+			t.Fatalf("%s must reject an empty selection entry", kind)
+		}
+	}
+}
+
+// TestSchemaValidate_SettingsStaysScalar confirms `settings` is deliberately
+// NOT a selection list (RD13): a list shape must fail even though the same
+// shape is now legal on all five set-kinds.
+func TestSchemaValidate_SettingsStaysScalar(t *testing.T) {
+	sch := compileAgentsRCSchema(t)
+	doc := map[string]any{"version": 2, "settings": []any{"claude-code"}}
+	if err := sch.Validate(doc); err == nil {
+		t.Fatal("settings must stay a plain boolean scalar")
+	}
+}
+
 // TestV2_RoundTripPreservesFields loads the v2 full fixture, marshals it,
 // and confirms every v2 field survives. Demonstrates that the Go layer does
 // not silently drop any v2 additive field on round-trip.

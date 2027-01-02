@@ -154,7 +154,7 @@ func TestPlatformContract_CreateLinksOnEmptyAgentsHome(t *testing.T) {
 			// Best-effort: just exercise the code path. Some platforms will
 			// surface errors here, which is acceptable — the contract is "no
 			// panic and bounded behaviour."
-			_ = p.CreateLinks("contract-proj", repo)
+			_ = p.CreateLinks("contract-proj", repo, allSelected)
 		})
 	}
 }

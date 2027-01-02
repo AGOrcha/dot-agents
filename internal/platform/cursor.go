@@ -239,16 +239,16 @@ func (c *cursor) DeprecatedDetails(repoPath string) string {
 	return ""
 }
 
-func (c *cursor) CreateLinks(project, repoPath string) error {
+func (c *cursor) CreateLinks(project, repoPath string, sel config.ProjectionSelection) error {
 	agentsHome := config.AgentsHome()
 
-	if err := c.createRuleLinks(project, repoPath, agentsHome); err != nil {
+	if err := c.createRuleLinks(project, repoPath, agentsHome, sel.Rules); err != nil {
 		return err
 	}
 	if err := c.createSettingsLinks(project, repoPath, agentsHome); err != nil {
 		return err
 	}
-	if err := c.createMCPLinks(project, repoPath, agentsHome); err != nil {
+	if err := c.createMCPLinks(project, repoPath, agentsHome, sel.MCP); err != nil {
 		return err
 	}
 	if err := c.createIgnoreLink(project, repoPath, agentsHome); err != nil {
@@ -257,24 +257,24 @@ func (c *cursor) CreateLinks(project, repoPath string) error {
 	if err := c.createAgentsLinks(project, repoPath, agentsHome); err != nil {
 		return err
 	}
-	if err := c.createHooksLinks(project, repoPath, agentsHome); err != nil {
-		return err
-	}
-	return nil
+	return c.createHooksLinks(project, repoPath, agentsHome, sel.Hooks)
 }
 
-func (c *cursor) createRuleLinks(project, repoPath, agentsHome string) error {
+func (c *cursor) createRuleLinks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
 	rulesDir := filepath.Join(repoPath, cursorDir, "rules")
 	if err := c.io.MkdirAll(rulesDir, 0755); err != nil {
 		return err
 	}
 	desired := map[string]string{}
-	if err := c.collectRuleLinks(filepath.Join(agentsHome, "rules", "global"), globalRulesPrefix, desired); err != nil {
+	if err := c.collectRuleLinks(filepath.Join(agentsHome, "rules", "global"), globalRulesPrefix, sel, desired); err != nil {
 		return err
 	}
-	if err := c.collectRuleLinks(filepath.Join(agentsHome, "rules", project), project+"--", desired); err != nil {
+	if err := c.collectRuleLinks(filepath.Join(agentsHome, "rules", project), project+"--", sel, desired); err != nil {
 		return err
 	}
+	// pruneRuleLinks reaps every prefixed entry absent from `desired`, so a
+	// rule dropped by the filter above has its stale repo-local link removed
+	// (D14's filter-at-projection half). Nothing under agentsHome is touched.
 	if err := c.pruneRuleLinks(rulesDir, project, desired); err != nil {
 		return err
 	}
@@ -293,7 +293,7 @@ func (c *cursor) createRuleLinks(project, repoPath, agentsHome string) error {
 	return nil
 }
 
-func (c *cursor) collectRuleLinks(sourceDir, prefix string, desired map[string]string) error {
+func (c *cursor) collectRuleLinks(sourceDir, prefix string, sel *config.SelectionSet, desired map[string]string) error {
 	entries, found, err := fsops.ReadDirAllowMissing(sourceDir)
 	if err != nil {
 		return err
@@ -302,17 +302,22 @@ func (c *cursor) collectRuleLinks(sourceDir, prefix string, desired map[string]s
 		return nil
 	}
 	for _, entry := range entries {
-		c.collectRuleEntry(entry, sourceDir, prefix, desired)
+		c.collectRuleEntry(entry, sourceDir, prefix, sel, desired)
 	}
 	return nil
 }
 
-func (c *cursor) collectRuleEntry(entry os.DirEntry, sourceDir, prefix string, desired map[string]string) {
+func (c *cursor) collectRuleEntry(entry os.DirEntry, sourceDir, prefix string, sel *config.SelectionSet, desired map[string]string) {
 	if entry.IsDir() {
 		return
 	}
 	name := entry.Name()
 	if !isCursorRuleFile(name) {
+		return
+	}
+	// D12: select on the rule STEM. `prefix` is the projected filename's scope
+	// marker (`global--` / `<project>--`) and is not part of that vocabulary.
+	if !sel.Selected(ruleNameFromFile(name)) {
 		return
 	}
 	desired[prefix+toMDC(name)] = filepath.Join(sourceDir, name)
@@ -354,16 +359,16 @@ func (c *cursor) createSettingsLinks(project, repoPath, agentsHome string) error
 	return nil
 }
 
-func (c *cursor) createMCPLinks(project, repoPath, agentsHome string) error {
+// createMCPLinks renders .cursor/mcp.json from the merged, filtered MCP
+// resolution (D15/R9) instead of hard-linking whichever scope file was found
+// first. The .cursor/ mkdir stays unconditional so the directory exists even
+// when no scope contributes, matching the prior behavior.
+func (c *cursor) createMCPLinks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
 	if err := c.io.MkdirAll(filepath.Join(repoPath, cursorDir), 0755); err != nil {
 		return err
 	}
-	if src := resolveScopedFile(agentsHome, "mcp", project, cursorJSON, cursorMCPJSON); src != "" {
-		dst := filepath.Join(repoPath, cursorDir, cursorMCPJSON)
-		// Managed-replace at a fixed owned path (.cursor/mcp.json).
-		return links.HardlinkReplacing(src, dst, backupSidecar)
-	}
-	return nil
+	return writeMCPArtifact(c.io, agentsHome, project,
+		filepath.Join(repoPath, cursorDir, cursorMCPJSON), cursorMCPCandidates, sel)
 }
 
 func (c *cursor) createIgnoreLink(project, repoPath, agentsHome string) error {
@@ -375,22 +380,24 @@ func (c *cursor) createIgnoreLink(project, repoPath, agentsHome string) error {
 	return nil
 }
 
-func (c *cursor) createHooksLinks(project, repoPath, agentsHome string) error {
-	if err := c.writeRepoHooks(project, repoPath, agentsHome); err != nil {
+func (c *cursor) createHooksLinks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
+	if err := c.writeRepoHooks(project, repoPath, agentsHome, sel); err != nil {
 		return err
 	}
 	return c.writeUserHomeHooks(project, agentsHome)
 }
 
-func (c *cursor) writeRepoHooks(project, repoPath, agentsHome string) error {
+func (c *cursor) writeRepoHooks(project, repoPath, agentsHome string, sel *config.SelectionSet) error {
 	repoTarget := filepath.Join(repoPath, cursorDir, cursorHooksFile)
-	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global", project)
+	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), sel, "global", project)
 	if err != nil {
 		return err
 	}
 	if err := c.io.MkdirAll(filepath.Join(repoPath, cursorDir), 0755); err != nil {
 		return err
 	}
+	// D16: the settings-backed legacy spec has no bundle name, so it is
+	// grandfathered always-on and resolved without the selection.
 	spec, err := resolveHookSpec(agentsHome, []string{"hooks"}, project, cursorJSON)
 	if err != nil {
 		return err
@@ -407,7 +414,7 @@ func (c *cursor) writeRepoHooks(project, repoPath, agentsHome string) error {
 }
 
 func (c *cursor) writeUserHomeHooks(project, agentsHome string) error {
-	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global")
+	globalBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), userHomeHookSelection, "global")
 	if err != nil {
 		return err
 	}
@@ -471,7 +478,7 @@ func (c *cursor) removeRuleEntry(entry os.DirEntry, rulesDir, project, agentsHom
 
 func (c *cursor) removeHooksLink(project, repoPath, agentsHome string) error {
 	hooksFilePath := filepath.Join(repoPath, cursorDir, cursorHooksFile)
-	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), "global", project)
+	repoBundles, err := collectCanonicalHookSpecsForPlatform(agentsHome, project, c.ID(), removalHookSelection, "global", project)
 	if err == nil && len(repoBundles) > 0 {
 		_ = removeManagedRenderedHookFile(c.io, repoBundles, hooksFilePath, renderCursorHookConfig)
 	}
@@ -617,6 +624,11 @@ func cursorPrintRules(w io.Writer, project, rulesDir, agentsHome string, entries
 }
 
 // cursorPrintMCPLink renders the .cursor/mcp.json audit line to w.
+//
+// Under D15 the healthy shape is a RENDERED managed file, so a plain regular
+// file at that path is the expected steady state rather than an oddity; the
+// remaining managed-link states are the pre-D15 shape a repo may still carry
+// until the next refresh converges it.
 func cursorPrintMCPLink(w io.Writer, repoPath string) {
 	cursorMCPPath := filepath.Join(repoPath, cursorDir, cursorMCPJSON)
 	if _, err := os.Lstat(cursorMCPPath); err != nil {
@@ -625,7 +637,7 @@ func cursorPrintMCPLink(w io.Writer, repoPath string) {
 	}
 	state, raw := classifyManagedLink(cursorMCPPath)
 	if state == linkStateNotALink {
-		fmt.Fprintf(w, "      %s✓%s .cursor/mcp.json %s(hard link or local file)%s\n", ui.Green, ui.Reset, ui.Dim, ui.Reset)
+		fmt.Fprintf(w, "      %s✓%s .cursor/mcp.json %s(rendered or local file)%s\n", ui.Green, ui.Reset, ui.Dim, ui.Reset)
 		return
 	}
 	if state == linkStateBroken {

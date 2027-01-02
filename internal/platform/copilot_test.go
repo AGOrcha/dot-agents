@@ -70,8 +70,8 @@ func TestRenderCopilotHookFile_TimeoutClampMinimum(t *testing.T) {
 	}
 }
 
-// TestCopilotCreateMCPLinks_NoSource drives the no-source early-return branch
-// (relocated from coverage_gap5_test.go).
+// TestCopilotCreateMCPLinks_NoSource pins the no-contributing-scope branch:
+// nothing is rendered and .vscode/ is not even created.
 func TestCopilotCreateMCPLinks_NoSource(t *testing.T) {
 	tmp := t.TempDir()
 	repo := filepath.Join(tmp, "repo")
@@ -79,7 +79,7 @@ func TestCopilotCreateMCPLinks_NoSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := NewCopilot().(*copilot)
-	if err := c.createMCPLinks("proj", repo, filepath.Join(tmp, ".agents")); err != nil {
+	if err := c.createMCPLinks("proj", repo, filepath.Join(tmp, ".agents"), nil); err != nil {
 		t.Errorf("createMCPLinks no source: %v", err)
 	}
 	// .vscode/mcp.json should NOT exist.
@@ -113,7 +113,7 @@ func TestCopilotLegacyHookFanoutBuilds(t *testing.T) {
 	}
 
 	c := NewCopilot().(*copilot)
-	if err := c.createProjectHookFiles("proj", repo, agentsHome); err != nil {
+	if err := c.createProjectHookFiles("proj", repo, agentsHome, inactiveSelection); err != nil {
 		t.Fatalf("createProjectHookFiles: %v", err)
 	}
 	out := filepath.Join(repo, ".github", "hooks", "session-banner.json")
@@ -147,7 +147,7 @@ func TestCopilotCanonicalHookFanout(t *testing.T) {
 	}
 
 	c := NewCopilot().(*copilot)
-	if err := c.createProjectHookFiles("proj", repo, agentsHome); err != nil {
+	if err := c.createProjectHookFiles("proj", repo, agentsHome, inactiveSelection); err != nil {
 		t.Fatalf("createProjectHookFiles canonical: %v", err)
 	}
 	out := filepath.Join(repo, ".github", "hooks", "prompt-log.json")
@@ -168,7 +168,7 @@ func TestCopilotResolveInstructionsSrcFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := NewCopilot().(*copilot)
-	got, err := c.resolveInstructionsSrc("proj", tmp)
+	got, err := c.resolveInstructionsSrc("proj", tmp, inactiveSelection)
 	if err != nil {
 		t.Fatalf("resolveInstructionsSrc: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestCopilotResolveInstructionsSrcFallback(t *testing.T) {
 	}
 
 	// Missing → empty, no error.
-	if got, err := c.resolveInstructionsSrc("proj", filepath.Join(tmp, "no-such")); got != "" || err != nil {
+	if got, err := c.resolveInstructionsSrc("proj", filepath.Join(tmp, "no-such"), inactiveSelection); got != "" || err != nil {
 		t.Errorf("expected (\"\", nil) for missing rules, got (%q, %v)", got, err)
 	}
 }
@@ -195,7 +195,7 @@ func TestCopilotResolveInstructionsSrcDirectFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := NewCopilot().(*copilot)
-	if got, err := c.resolveInstructionsSrc("proj", tmp); got != src || err != nil {
+	if got, err := c.resolveInstructionsSrc("proj", tmp, inactiveSelection); got != src || err != nil {
 		t.Errorf("got (%q, %v), want (%q, nil)", got, err, src)
 	}
 }
@@ -211,7 +211,7 @@ func TestCopilotResolveInstructionsSrc_RealStatErrorPropagates(t *testing.T) {
 	testutil.MakeDirUnreadable(t, projectRules)
 
 	c := NewCopilot().(*copilot)
-	got, err := c.resolveInstructionsSrc("proj", tmp)
+	got, err := c.resolveInstructionsSrc("proj", tmp, inactiveSelection)
 	if err == nil {
 		t.Fatalf("expected a real Stat error, got (%q, nil)", got)
 	}
@@ -244,7 +244,7 @@ func TestCopilotCreateLinks_UnreadableInstructionsSourceLeavesExistingLink(t *te
 		t.Fatal(err)
 	}
 
-	if err := NewCopilot().CreateLinks("proj", repo); err != nil {
+	if err := NewCopilot().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("initial CreateLinks: %v", err)
 	}
 	dst := filepath.Join(repo, copilotGitHubDir, copilotInstructionsMD)
@@ -253,7 +253,7 @@ func TestCopilotCreateLinks_UnreadableInstructionsSourceLeavesExistingLink(t *te
 	}
 
 	testutil.MakeDirUnreadable(t, globalRules)
-	if err := NewCopilot().CreateLinks("proj", repo); err == nil {
+	if err := NewCopilot().CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("expected CreateLinks to abort once the instructions source is unreadable")
 	}
 	if !links.IsManagedLink(dst, src) {
@@ -714,7 +714,7 @@ func TestCopilotCreateLinks_WiresUserHomeHooks(t *testing.T) {
 
 	repo := filepath.Join(tmp, "repo")
 	mkdirAllT(t, repo)
-	if err := NewCopilot().CreateLinks("proj", repo); err != nil {
+	if err := NewCopilot().CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	for _, expect := range []string{
@@ -744,7 +744,7 @@ func TestCopilotCreateLinks_ProjectHookFilesMkdirError(t *testing.T) {
 	repo := filepath.Join(tmp, "repo")
 	mkdirAllT(t, repo)
 	c := &copilot{io: withMkdirAllError(t, filepath.Join(".github", "hooks"))}
-	if err := c.CreateLinks("proj", repo); err == nil {
+	if err := c.CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("expected CreateLinks to surface the .github/hooks MkdirAll fault")
 	}
 }
@@ -765,7 +765,7 @@ func TestCopilotCreateLinks_UserHomeHookError(t *testing.T) {
 	repo := filepath.Join(tmp, "repo")
 	mkdirAllT(t, repo)
 	c := &copilot{io: withMkdirAllError(t, filepath.Join(".copilot", "hooks"))}
-	if err := c.CreateLinks("proj", repo); err == nil {
+	if err := c.CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("expected CreateLinks to surface the user-home MkdirAll fault")
 	}
 }

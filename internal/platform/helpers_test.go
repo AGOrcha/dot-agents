@@ -33,6 +33,16 @@ func mustWriteFileT(t *testing.T, path, content string) {
 	}
 }
 
+// mustReadFileT reads a file as a string, fatalling via the testing.T helper.
+func mustReadFileT(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
+
 // writeAgentsHomeFile is a convenience helper that ensures the parent dir
 // exists then writes a file under agentsHome/<rel>.
 func writeAgentsHomeFile(t *testing.T, agentsHome, rel, content string) {

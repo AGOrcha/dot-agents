@@ -25,9 +25,13 @@ type resourceDir struct {
 // lets a caller distinguish this from any other materialize failure.
 var ErrReservedSourceID = errors.New("platform: source id collides with a reserved local scope")
 
+// globalScope is the universal store scope every project's resolution falls
+// back to, alongside its own project-named scope.
+const globalScope = "global"
+
 // reservedLocalScopes are the scope segments a packages source id may never
 // equal (H3): the universal "global" scope shared by every project.
-var reservedLocalScopes = []string{"global"}
+var reservedLocalScopes = []string{globalScope}
 
 // ValidateResolvedUnitIdentity enforces the H15 identity-component
 // containment contract for a resolved packages unit's on-disk identity:
@@ -84,7 +88,7 @@ func removeHardlinkedManaged(path string, sources []string) error {
 }
 
 func scopedNames(project string) []string {
-	return []string{project, "global"}
+	return []string{project, globalScope}
 }
 
 // resolveScopedFile returns the first candidate under

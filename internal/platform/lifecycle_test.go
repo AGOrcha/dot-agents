@@ -76,7 +76,7 @@ func TestLifecycle_ClaudeCreateRemove(t *testing.T) {
 	os.MkdirAll(repo, 0755)
 
 	p := NewClaude()
-	if err := p.CreateLinks("proj", repo); err != nil {
+	if err := p.CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 
@@ -97,7 +97,7 @@ func TestLifecycle_CursorCreateRemove(t *testing.T) {
 	os.MkdirAll(repo, 0755)
 
 	p := NewCursor()
-	if err := p.CreateLinks("proj", repo); err != nil {
+	if err := p.CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	if err := p.RemoveLinks("proj", repo); err != nil {
@@ -113,7 +113,7 @@ func TestLifecycle_CopilotCreateRemove(t *testing.T) {
 	os.MkdirAll(repo, 0755)
 
 	p := NewCopilot()
-	if err := p.CreateLinks("proj", repo); err != nil {
+	if err := p.CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	if err := p.RemoveLinks("proj", repo); err != nil {
@@ -129,7 +129,7 @@ func TestLifecycle_OpenCodeCreateRemove(t *testing.T) {
 	os.MkdirAll(repo, 0755)
 
 	p := NewOpenCode()
-	if err := p.CreateLinks("proj", repo); err != nil {
+	if err := p.CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	if err := p.RemoveLinks("proj", repo); err != nil {
@@ -145,7 +145,7 @@ func TestLifecycle_CodexCreateRemove(t *testing.T) {
 	os.MkdirAll(repo, 0755)
 
 	p := NewCodex()
-	if err := p.CreateLinks("proj", repo); err != nil {
+	if err := p.CreateLinks("proj", repo, allSelected); err != nil {
 		t.Fatalf("CreateLinks: %v", err)
 	}
 	if err := p.RemoveLinks("proj", repo); err != nil {
@@ -287,7 +287,7 @@ func TestLifecycle_AllPlatformsFullyPopulated(t *testing.T) {
 			if err := CollectAndExecuteSharedTargetPlan("proj", repo, []Platform{p}); err != nil {
 				t.Errorf("shared-target plan: %v", err)
 			}
-			if err := p.CreateLinks("proj", repo); err != nil {
+			if err := p.CreateLinks("proj", repo, allSelected); err != nil {
 				t.Errorf("CreateLinks: %v", err)
 			}
 			if err := p.RemoveLinks("proj", repo); err != nil {

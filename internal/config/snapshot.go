@@ -150,9 +150,10 @@ func (s *Snapshot) EffectiveRaw() (map[string]any, error) {
 // resolveSnapshot uses to build Effective. That reuse is what keeps explain
 // and the resolver from disagreeing: a CategoryMapMerge path (stage_profiles,
 // kg, features, …) deep-merges each layer's subtree at path just like the
-// real effective config does, instead of returning only the highest-precedence
-// layer's raw (and possibly partial) subtree. A scalar/set/ordered-replace
-// path still resolves to the winning layer's value, unchanged.
+// real effective config does, and a CategorySetUnion path (the five
+// name-selection kinds) resolves its `!name`/`!*` tokens exactly once, here,
+// instead of showing an unevaluated raw list. A scalar/ordered-replace path
+// still resolves to the winning layer's value, unchanged.
 func (s *Snapshot) FieldAt(path string) FieldProvenance {
 	parts := splitFieldPath(path)
 	var topKey string
@@ -161,18 +162,12 @@ func (s *Snapshot) FieldAt(path string) FieldProvenance {
 	}
 	out := FieldProvenance{Layers: make([]LayerValue, 0, len(s.Layers))}
 	var merged any
-	haveMerged := false
 	for _, layer := range s.Layers {
 		entry := LayerValue{Layer: layer.ID}
 		if val, ok := lookupPath(layer.Raw, parts); ok {
 			entry.Value = val
 			out.ActiveLayer = layer.ID // last (highest precedence) writer wins
-			if haveMerged {
-				merged = mergeField(topKey, merged, val)
-			} else {
-				merged = val
-				haveMerged = true
-			}
+			merged = mergeField(topKey, merged, val)
 		}
 		out.Layers = append(out.Layers, entry)
 	}

@@ -12,6 +12,11 @@ import (
 // It exists so callers outside this package — `da config verify`'s shadow
 // check, which only reports CategoryScalar keys — cannot drift from the
 // resolver's own classification.
+//
+// hooks and mcp are asserted as CategorySetUnion, not scalar: D12/R7 folds
+// them into the same name-selection model as skills/agents/rules, so the
+// shadow check stops reporting them and the D13 token algorithm takes over.
+// settings stays scalar — RD13 keeps it a plain bool with no name space.
 func TestFieldMergeCategory(t *testing.T) {
 	tests := []struct {
 		key  string
@@ -20,12 +25,13 @@ func TestFieldMergeCategory(t *testing.T) {
 		{"skills", CategorySetUnion},
 		{"agents", CategorySetUnion},
 		{"rules", CategorySetUnion},
+		{"hooks", CategorySetUnion},
+		{"mcp", CategorySetUnion},
 		{"features", CategoryMapMerge},
 		{"stage_profiles", CategoryMapMerge},
 		{"sources", CategoryOrderedReplace},
 		{"extends", CategoryOrderedReplace},
 		{"settings", CategoryScalar},
-		{"hooks", CategoryScalar},
 		// An uncategorized key falls through to scalar, exactly as mergeField
 		// treats it.
 		{"not_a_real_field", CategoryScalar},

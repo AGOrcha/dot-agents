@@ -144,10 +144,18 @@ Layers do not blunt-replace each other; each field merges by its category:
 
 | Category | Behavior | Applies to |
 |---|---|---|
-| **scalar** | Highest layer with a value wins | most scalar fields |
-| **set-union** | Arrays merged as a deduped set | `skills`, `agents`, `rules` |
+| **scalar** | Highest layer with a value wins | most scalar fields, including `settings` |
+| **set-union** | Arrays merged as a deduped set, **token-aware** | `skills`, `agents`, `rules`, `hooks`, `mcp` |
 | **map-merge** | Object maps merged by key, recursing | `features`, `kg`, `stage_profiles`, `execution_profile` |
 | **ordered-replace** | Array taken wholesale from the winning layer | `sources`, `extends`, `packages`, verifier sequences |
+
+All **five** set-kinds — `skills`, `agents`, `rules`, `hooks`, `mcp` — merge by the one set-union
+rule. `hooks` and `mcp` used to be booleans whose `false` masked lower layers; that model is
+retired. The union is *token-aware*: alongside plain names a list may carry `!name` (exclude that
+name) and `!*` (mask everything accumulated from lower-precedence scopes). An absent key defers to
+lower scopes and leaves the projection filter inactive; an empty list `[]` is equivalent to absent
+and is never a mask. The full evaluation order is documented once, in
+[Layered Configuration → Token-aware set-union](./LAYERED_CONFIG_GUIDE.md#token-aware-set-union-the-selection-algorithm).
 
 The precedence stack, lowest to highest:
 

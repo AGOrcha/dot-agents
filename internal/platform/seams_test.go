@@ -41,7 +41,7 @@ func TestCursorCreateRuleLinks_MkdirAllErrorSurfaces(t *testing.T) {
 	fakeIO := withMkdirAllError(t, filepath.Join(".cursor", "rules"))
 
 	c := &cursor{io: fakeIO}
-	err := c.createRuleLinks("proj", repo, "")
+	err := c.createRuleLinks("proj", repo, "", inactiveSelection)
 	if !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("createRuleLinks err = %v, want %v", err, errSeamSynthetic)
 	}
@@ -83,7 +83,7 @@ func TestCursorCreateMCPLinks_MkdirAllErrorSurfaces(t *testing.T) {
 	fakeIO := withMkdirAllError(t, ".cursor")
 
 	c := &cursor{io: fakeIO}
-	err := c.createMCPLinks("proj", repo, agentsHome)
+	err := c.createMCPLinks("proj", repo, agentsHome, nil)
 	if !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("createMCPLinks err = %v, want %v", err, errSeamSynthetic)
 	}
@@ -94,7 +94,7 @@ func TestCursorWriteRepoHooks_MkdirAllErrorSurfaces(t *testing.T) {
 	fakeIO := withMkdirAllError(t, ".cursor")
 
 	c := &cursor{io: fakeIO}
-	err := c.writeRepoHooks("proj", repo, agentsHome)
+	err := c.writeRepoHooks("proj", repo, agentsHome, inactiveSelection)
 	if !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("writeRepoHooks err = %v, want %v", err, errSeamSynthetic)
 	}
@@ -111,7 +111,7 @@ func TestCursorCreateLinks_ChainEarlyReturns(t *testing.T) {
 			fakeIO := withMkdirAllErrorAfter(t, ".cursor", failAt)
 
 			c := &cursor{io: fakeIO}
-			err := c.CreateLinks("proj", repo)
+			err := c.CreateLinks("proj", repo, allSelected)
 			if !errors.Is(err, errSeamSynthetic) {
 				t.Fatalf("CreateLinks fail-%d err = %v, want %v", failAt, err, errSeamSynthetic)
 			}
@@ -142,28 +142,30 @@ func seedCopilotChainSources(t *testing.T, agentsHome string) {
 	}
 }
 
-func runCopilotChainEarlyReturn(t *testing.T, failAt int) {
+// runCopilotChainEarlyReturn faults the MkdirAll for one named repo-local
+// directory and asserts copilot.CreateLinks surfaces it instead of marching
+// on. The fault is pinned to the EXACT repo-local path rather than a
+// substring: the rendered-file writers also mkdir the render-provenance
+// sidecar directory (so a positional count no longer identifies a specific
+// child), and the subtest names ARE the directory names, so substring
+// matching would also fault every path under the subtest's own t.TempDir()
+// and collapse all three cases onto the first child.
+func runCopilotChainEarlyReturn(t *testing.T, dir string) {
 	agentsHome, repo := setupAgentsHome(t)
 	seedCopilotChainSources(t, agentsHome)
-	// Fail the Nth MkdirAll. Targets: .github (instructions), .vscode (mcp),
-	// .claude (compat). Use empty pattern so any MkdirAll counts; cleanup
-	// helpers in setupAgentsHome already created repo + agentsHome before
-	// the seam is installed.
-	fakeIO := withMkdirAllErrorAfter(t, "", failAt)
+	fakeIO := withMkdirAllErrorAt(t, filepath.Join(repo, dir))
 
 	c := &copilot{io: fakeIO}
-	err := c.CreateLinks("proj", repo)
+	err := c.CreateLinks("proj", repo, allSelected)
 	if !errors.Is(err, errSeamSynthetic) {
-		t.Fatalf("CreateLinks fail-%d err = %v, want %v", failAt, err, errSeamSynthetic)
+		t.Fatalf("CreateLinks %s err = %v, want %v", dir, err, errSeamSynthetic)
 	}
 }
 
 func TestCopilotCreateLinks_ChainEarlyReturns(t *testing.T) {
-	for _, failAt := range []int{1, 2, 3} {
-		failAt := failAt
-		t.Run(fmt.Sprintf("fail-%d", failAt), func(t *testing.T) {
-			runCopilotChainEarlyReturn(t, failAt)
-		})
+	// .github → instructions, .vscode → rendered mcp.json, .claude → hooks compat.
+	for _, dir := range []string{copilotGitHubDir, copilotVSCodeDir, copilotClaudeDir} {
+		t.Run(dir, func(t *testing.T) { runCopilotChainEarlyReturn(t, dir) })
 	}
 }
 
@@ -223,7 +225,7 @@ func TestClaudeCreateRulesLinks_SkipsDirAndUnsupportedExt(t *testing.T) {
 	}
 
 	c := NewClaude().(*claude)
-	if err := c.createRulesLinks("proj", repo, agentsHome); err != nil {
+	if err := c.createRulesLinks("proj", repo, agentsHome, inactiveSelection); err != nil {
 		t.Fatalf("createRulesLinks: %v", err)
 	}
 	// Verify the supported rule was linked and the ignored ones were not.
@@ -251,7 +253,7 @@ func TestClaudeLinkProjectSettings_PropagatesProjectBundlesError(t *testing.T) {
 	// linkProjectSettings now returns (project, repoPath, agentsHome) error;
 	// the broken HOOK.yaml under the project scope must abort the call and
 	// surface the parse error, not silently no-op.
-	if err := c.linkProjectSettings("proj", repo, agentsHome); err == nil {
+	if err := c.linkProjectSettings("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("expected error from broken project-scope HOOK.yaml bundle")
 	}
 }
@@ -269,7 +271,7 @@ func TestClaudeLinkProjectSettings_PropagatesGlobalBundlesError(t *testing.T) {
 	}
 
 	c := NewClaude().(*claude)
-	if err := c.linkProjectSettings("proj", repo, agentsHome); err == nil {
+	if err := c.linkProjectSettings("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("expected error from broken global-scope HOOK.yaml bundle")
 	}
 }
@@ -316,7 +318,7 @@ func TestClaudeCreateLinks_CreateRulesLinksErrorSurfaces(t *testing.T) {
 	fakeIO := withRemoveError(t, "proj--stale.md")
 
 	c := &claude{io: fakeIO}
-	err := c.CreateLinks("proj", repo)
+	err := c.CreateLinks("proj", repo, allSelected)
 	if !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("CreateLinks err = %v, want %v", err, errSeamSynthetic)
 	}
@@ -340,7 +342,7 @@ func TestClaudeCreateLinks_CreateAgentsLinksErrorSurfaces(t *testing.T) {
 	fakeIO := withMkdirAllError(t, filepath.Join(repo, ".agents", "agents"))
 
 	c := &claude{io: fakeIO}
-	err := c.CreateLinks("proj", repo)
+	err := c.CreateLinks("proj", repo, allSelected)
 	if !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("CreateLinks err = %v, want %v", err, errSeamSynthetic)
 	}
@@ -404,7 +406,7 @@ func TestCodexCreateLinks_MkdirAllErrorSurfaces(t *testing.T) {
 	fakeIO := withMkdirAllError(t, filepath.Join(repo, ".codex"))
 
 	c := &codex{io: fakeIO}
-	err := c.CreateLinks("proj", repo)
+	err := c.CreateLinks("proj", repo, allSelected)
 	if !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("CreateLinks err = %v, want %v", err, errSeamSynthetic)
 	}
@@ -416,7 +418,7 @@ func TestCodexWriteRepoHooks_MkdirAllErrorSurfaces(t *testing.T) {
 	fakeIO := withMkdirAllError(t, filepath.Join(repo, ".codex"))
 
 	c := &codex{io: fakeIO}
-	err := c.writeRepoHooks("proj", repo, agentsHome)
+	err := c.writeRepoHooks("proj", repo, agentsHome, inactiveSelection)
 	if !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("writeRepoHooks err = %v, want %v", err, errSeamSynthetic)
 	}
@@ -586,7 +588,7 @@ func TestOpencodeEnsureUserAgents_MkdirAllErrorSurfaces(t *testing.T) {
 	if err := o.ensureUserAgents(agentsHome); !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("ensureUserAgents err = %v, want %v", err, errSeamSynthetic)
 	}
-	if err := o.CreateLinks("proj", repo); !errors.Is(err, errSeamSynthetic) {
+	if err := o.CreateLinks("proj", repo, allSelected); !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("CreateLinks err = %v, want %v", err, errSeamSynthetic)
 	}
 }
@@ -607,7 +609,7 @@ func TestCopilotCreateInstructionsLink_MkdirAllErrorSurfaces(t *testing.T) {
 	fakeIO := withMkdirAllError(t, ".github")
 
 	c := &copilot{io: fakeIO}
-	err := c.createInstructionsLink("proj", repo, agentsHome)
+	err := c.createInstructionsLink("proj", repo, agentsHome, inactiveSelection)
 	if !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("createInstructionsLink err = %v, want %v", err, errSeamSynthetic)
 	}
@@ -626,7 +628,7 @@ func TestCopilotCreateMCPLinks_MkdirAllErrorSurfaces(t *testing.T) {
 	fakeIO := withMkdirAllError(t, ".vscode")
 
 	c := &copilot{io: fakeIO}
-	err := c.createMCPLinks("proj", repo, agentsHome)
+	err := c.createMCPLinks("proj", repo, agentsHome, nil)
 	if !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("createMCPLinks err = %v, want %v", err, errSeamSynthetic)
 	}
@@ -645,7 +647,7 @@ func TestCopilotCreateClaudeCompatLinks_PropagatesProjectBundlesError(t *testing
 	}
 
 	c := NewCopilot().(*copilot)
-	if err := c.createClaudeCompatLinks("proj", repo, agentsHome); err == nil {
+	if err := c.createClaudeCompatLinks("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("expected propagated parse error")
 	}
 }
@@ -663,7 +665,7 @@ func TestCopilotCreateClaudeCompatLinks_PropagatesGlobalBundlesError(t *testing.
 	}
 
 	c := NewCopilot().(*copilot)
-	if err := c.createClaudeCompatLinks("proj", repo, agentsHome); err == nil {
+	if err := c.createClaudeCompatLinks("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("expected propagated parse error")
 	}
 }
@@ -700,7 +702,7 @@ func TestCopilotCreateProjectHookFiles_PropagatesParseError(t *testing.T) {
 	}
 
 	c := NewCopilot().(*copilot)
-	if err := c.createProjectHookFiles("proj", repo, agentsHome); err == nil {
+	if err := c.createProjectHookFiles("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("expected propagated parse error")
 	}
 }
@@ -710,7 +712,7 @@ func TestCopilotCreateClaudeCompatLinks_MkdirAllErrorSurfaces(t *testing.T) {
 	fakeIO := withMkdirAllError(t, ".claude")
 
 	c := &copilot{io: fakeIO}
-	err := c.createClaudeCompatLinks("proj", repo, agentsHome)
+	err := c.createClaudeCompatLinks("proj", repo, agentsHome, inactiveSelection)
 	if !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("createClaudeCompatLinks err = %v, want %v", err, errSeamSynthetic)
 	}
@@ -782,7 +784,7 @@ func TestCodexWriteRepoHooks_PropagatesParseError(t *testing.T) {
 	}
 
 	c := NewCodex().(*codex)
-	if err := c.writeRepoHooks("proj", repo, agentsHome); err == nil {
+	if err := c.writeRepoHooks("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("expected propagated parse error")
 	}
 }
@@ -799,7 +801,7 @@ func TestCursorWriteRepoHooks_PropagatesParseError(t *testing.T) {
 	}
 
 	c := NewCursor().(*cursor)
-	if err := c.writeRepoHooks("proj", repo, agentsHome); err == nil {
+	if err := c.writeRepoHooks("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("expected propagated parse error")
 	}
 }
@@ -823,7 +825,7 @@ func TestCodexCreateLinks_EnsureUserAgentsErrorPropagates(t *testing.T) {
 	fakeIO := withWriteFileError(t, "reviewer.toml")
 
 	c := &codex{io: fakeIO}
-	if err := c.CreateLinks("proj", repo); !errors.Is(err, errSeamSynthetic) {
+	if err := c.CreateLinks("proj", repo, allSelected); !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("CreateLinks err = %v, want %v", err, errSeamSynthetic)
 	}
 }
@@ -843,7 +845,7 @@ func TestCodexCreateLinks_EnsureUserSkillsErrorPropagates(t *testing.T) {
 	fakeIO := withMkdirAllError(t, filepath.Join(".agents", "skills"))
 
 	c := &codex{io: fakeIO}
-	if err := c.CreateLinks("proj", repo); !errors.Is(err, errSeamSynthetic) {
+	if err := c.CreateLinks("proj", repo, allSelected); !errors.Is(err, errSeamSynthetic) {
 		t.Fatalf("CreateLinks err = %v, want %v", err, errSeamSynthetic)
 	}
 }
@@ -862,7 +864,7 @@ func TestCodexCreateLinks_ChainEarlyReturns(t *testing.T) {
 			fakeIO := withMkdirAllErrorAfter(t, filepath.Join(repo, ".codex"), failAt)
 
 			c := &codex{io: fakeIO}
-			err := c.CreateLinks("proj", repo)
+			err := c.CreateLinks("proj", repo, allSelected)
 			if !errors.Is(err, errSeamSynthetic) {
 				t.Fatalf("CreateLinks fail-%d err = %v, want %v", failAt, err, errSeamSynthetic)
 			}
@@ -1440,7 +1442,7 @@ func TestCollectCanonicalHookSpecsForPlatform_PropagatesNonENOENTError(t *testin
 	if err := os.WriteFile(filepath.Join(bundleDir, "HOOK.yaml"), []byte(":\n -- not yaml --"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := collectCanonicalHookSpecsForPlatform(tmp, "proj", "claude", "global"); err == nil {
+	if _, err := collectCanonicalHookSpecsForPlatform(tmp, "proj", "claude", inactiveSelection, "global"); err == nil {
 		t.Fatal("expected propagated parse error")
 	}
 }
@@ -1618,7 +1620,7 @@ func TestCopilotCreateInstructionsLink_PropagatesSymlinkRefusal(t *testing.T) {
 	stageBlockingDir(t, filepath.Join(repo, ".github", "copilot-instructions.md"))
 
 	c := NewCopilot().(*copilot)
-	if err := c.createInstructionsLink("proj", repo, agentsHome); err == nil {
+	if err := c.createInstructionsLink("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("createInstructionsLink must propagate links.Symlink refusal, got nil")
 	}
 }
@@ -1635,12 +1637,15 @@ func TestOpenCodeCreateLinks_PropagatesSymlinkRefusal(t *testing.T) {
 	stageBlockingDir(t, filepath.Join(repo, "opencode.json"))
 
 	o := NewOpenCode().(*opencode)
-	if err := o.CreateLinks("proj", repo); err == nil {
+	if err := o.CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("opencode CreateLinks must propagate links.Symlink refusal, got nil")
 	}
 }
 
-func TestClaudeLinkProjectMCP_PropagatesSymlinkRefusal(t *testing.T) {
+// TestClaudeLinkProjectMCP_PropagatesBlockedDestination pins that the
+// rendered .mcp.json write refuses a destination whose existing bytes cannot
+// be read (and therefore cannot be backed up) rather than clobbering it.
+func TestClaudeLinkProjectMCP_PropagatesBlockedDestination(t *testing.T) {
 	agentsHome, repo := setupAgentsHome(t)
 	src := filepath.Join(agentsHome, "mcp", "proj", "mcp.json")
 	if err := os.MkdirAll(filepath.Dir(src), 0755); err != nil {
@@ -1652,8 +1657,8 @@ func TestClaudeLinkProjectMCP_PropagatesSymlinkRefusal(t *testing.T) {
 	stageBlockingDir(t, filepath.Join(repo, ".mcp.json"))
 
 	c := NewClaude().(*claude)
-	if err := c.linkProjectMCP("proj", repo, agentsHome); err == nil {
-		t.Fatal("linkProjectMCP must propagate links.Symlink refusal, got nil")
+	if err := c.linkProjectMCP("proj", repo, agentsHome, nil); err == nil {
+		t.Fatal("linkProjectMCP must refuse an unreadable destination, got nil")
 	}
 }
 
@@ -1669,7 +1674,7 @@ func TestCodexCreateLinks_PropagatesSymlinkRefusal(t *testing.T) {
 	stageBlockingDir(t, filepath.Join(repo, codexAgentsMarkdown))
 
 	c := NewCodex().(*codex)
-	if err := c.CreateLinks("proj", repo); err == nil {
+	if err := c.CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("codex CreateLinks must propagate links.Symlink refusal, got nil")
 	}
 }
@@ -1729,12 +1734,13 @@ func TestCursorCreateRuleLinks_PropagatesHardlinkRefusal(t *testing.T) {
 	stageBlockingDir(t, filepath.Join(repo, cursorDir, "rules", "global--style.mdc"))
 
 	c := NewCursor().(*cursor)
-	if err := c.createRuleLinks("proj", repo, agentsHome); err == nil {
+	if err := c.createRuleLinks("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("createRuleLinks must propagate links.Hardlink refusal, got nil")
 	}
 }
 
-// Cursor settings/mcp/ignore hardlink helpers must propagate the refusal too.
+// Cursor settings/ignore hardlink helpers must propagate the refusal too, and
+// the rendered mcp.json must refuse a destination it cannot read.
 func TestCursorCreateSettingsMCPIgnore_PropagateHardlinkRefusal(t *testing.T) {
 	agentsHome, repo := setupAgentsHome(t)
 	mk := func(rel, name string) {
@@ -1757,8 +1763,8 @@ func TestCursorCreateSettingsMCPIgnore_PropagateHardlinkRefusal(t *testing.T) {
 		t.Fatal("createSettingsLinks must propagate hardlink refusal")
 	}
 	stageBlockingDir(t, filepath.Join(repo, cursorDir, "mcp.json"))
-	if err := c.createMCPLinks("proj", repo, agentsHome); err == nil {
-		t.Fatal("createMCPLinks must propagate hardlink refusal")
+	if err := c.createMCPLinks("proj", repo, agentsHome, nil); err == nil {
+		t.Fatal("createMCPLinks must refuse an unreadable destination")
 	}
 	stageBlockingDir(t, filepath.Join(repo, ".cursorignore"))
 	if err := c.createIgnoreLink("proj", repo, agentsHome); err == nil {
@@ -1780,7 +1786,7 @@ func TestClaudeCreateRulesLinks_PropagatesSymlinkRefusal(t *testing.T) {
 	stageBlockingDir(t, filepath.Join(repo, claudeDir, "rules", "proj--style.md"))
 
 	c := NewClaude().(*claude)
-	if err := c.createRulesLinks("proj", repo, agentsHome); err == nil {
+	if err := c.createRulesLinks("proj", repo, agentsHome, inactiveSelection); err == nil {
 		t.Fatal("createRulesLinks must propagate links.Symlink refusal, got nil")
 	}
 }
@@ -1846,7 +1852,7 @@ func TestCodexCreateLinks_PropagatesProjectOverrideRefusal(t *testing.T) {
 	stageBlockingDir(t, filepath.Join(repo, codexAgentsMarkdown))
 
 	c := NewCodex().(*codex)
-	if err := c.CreateLinks("proj", repo); err == nil {
+	if err := c.CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("codex CreateLinks must propagate project-override symlink refusal, got nil")
 	}
 }
@@ -1864,13 +1870,15 @@ func TestCodexCreateLinks_PropagatesConfigTomlRefusal(t *testing.T) {
 	stageBlockingDir(t, filepath.Join(repo, codexDir, "config.toml"))
 
 	c := NewCodex().(*codex)
-	if err := c.CreateLinks("proj", repo); err == nil {
+	if err := c.CreateLinks("proj", repo, allSelected); err == nil {
 		t.Fatal("codex CreateLinks must propagate config.toml symlink refusal, got nil")
 	}
 }
 
-// Copilot createMCPLinks symlink refusal must propagate.
-func TestCopilotCreateMCPLinks_PropagatesSymlinkRefusal(t *testing.T) {
+// Copilot createMCPLinks must refuse a destination it cannot read before
+// overwriting: .vscode/mcp.json is a RENDERED managed file now, and
+// writeManagedFile blocks rather than clobbering bytes it could not compare.
+func TestCopilotCreateMCPLinks_PropagatesBlockedDestination(t *testing.T) {
 	agentsHome, repo := setupAgentsHome(t)
 	src := filepath.Join(agentsHome, "mcp", "proj", "copilot.json")
 	if err := os.MkdirAll(filepath.Dir(src), 0755); err != nil {
@@ -1882,8 +1890,8 @@ func TestCopilotCreateMCPLinks_PropagatesSymlinkRefusal(t *testing.T) {
 	stageBlockingDir(t, filepath.Join(repo, copilotVSCodeDir, copilotMCPJSON))
 
 	c := NewCopilot().(*copilot)
-	if err := c.createMCPLinks("proj", repo, agentsHome); err == nil {
-		t.Fatal("createMCPLinks must propagate links.Symlink refusal, got nil")
+	if err := c.createMCPLinks("proj", repo, agentsHome, nil); err == nil {
+		t.Fatal("createMCPLinks must refuse an unreadable destination, got nil")
 	}
 }
 

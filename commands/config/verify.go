@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/AGOrcha/dot-agents/commands/workflow"
 	cfg "github.com/AGOrcha/dot-agents/internal/config"
 	"github.com/AGOrcha/dot-agents/internal/graphstore"
+	"github.com/AGOrcha/dot-agents/internal/platform"
 	"github.com/spf13/cobra"
 )
 
@@ -73,6 +75,12 @@ Checks performed:
                   REDUNDANT (the repo restates a layer's value — remove the key
                   and defer to the layers) or OVERRIDE (the repo replaces it,
                   reported with both values so org rollouts are auditable)
+  - selection     the D12-D16 name-selection model: legacy hooks/mcp/rules
+                  declarations still accepted with a migration warning, names
+                  present in the store but de-selected by the resolved
+                  selection — classified by provenance, since only a
+                  machine-fetched project-scope skill/agent is ever pruned —
+                  and settings-backed hooks that are grandfathered always-on
   - binary        optional integrations are ready (code-review-graph)
 
 Exits non-zero if any check fails. Warnings (optional integration absent, a
@@ -138,6 +146,7 @@ func buildVerifyReport(opts *runVerifyOptions) VerifyReport {
 	checks = append(checks, verifyStaleness(opts.cwd)...)
 	checks = append(checks, verifyPreconditionPolicies(snap)...)
 	checks = append(checks, verifyLayerShadows(snap)...)
+	checks = append(checks, verifySelection(opts.cwd, snap))
 
 	probe := opts.crgProbe
 	if probe == nil {
@@ -645,4 +654,335 @@ func verifyOutcome(ok bool) string {
 		return "OK"
 	}
 	return "FAILED"
+}
+
+// ── selection model (D12–D16) ───────────────────────────────────────────────
+
+// selectionCheckName is the report line every selection-model finding renders
+// under. One line, because the findings share one remedy surface: the
+// hooks/rules/mcp selection lists in the resolved manifest chain.
+const selectionCheckName = "selection"
+
+// selectionGlobalScope is the shared ~/.agents bucket every project's
+// projection draws from alongside its own project-named bucket.
+const selectionGlobalScope = "global"
+
+// selectionNoticeSep separates findings inside one check Detail. Individual
+// notices already contain "; " inside their own prose (the resolver's own
+// migration wording does), so the joiner has to be visibly coarser.
+const selectionNoticeSep = " | "
+
+// verifySelection is the selection-model report line: everything the D12–D16
+// name-selection model owes an operator that no other check can see.
+//
+// It is deliberately advisory-only (verifyWarn never flips the report's OK,
+// matching the locked-layers/staleness precedent above). Nothing it reports is
+// a broken contract — a grandfathered bool still loads, a de-selected name is
+// still on disk, a settings-backed hook still fires. They are all states a
+// human should know about and none of them should fail CI.
+//
+// Three findings:
+//
+//   - D16 migration notices — every legacy declaration the resolver accepted
+//     but no longer honors the way it used to (a `false` that no longer masks,
+//     a hook event name, a rules scope token), attributed to the layer that
+//     declared it so the fix has an address.
+//   - D14 present-but-unselected — for each ACTIVE selection, the names
+//     discovered in the store that the filter drops, each carrying what
+//     actually happens to its copy on disk. Most de-selection is FILTER-ONLY:
+//     the store copy stays and simply stops being projected, which is
+//     precisely why it must never be silently invisible. The one exception is
+//     a project-scope skill/agent that a resolve materialized from a declared
+//     source or a locked artifact, which the next `da install` prunes and
+//     re-selection re-materializes.
+//   - D16 settings-backed hooks — every hook event declared only inside a
+//     platform settings file, with no corresponding hook BUNDLE name. Those are
+//     grandfathered always-on and exempt from the selection filter entirely;
+//     converting one to a named bundle is what makes it selectable. No
+//     deprecation window is enforced.
+func verifySelection(cwd string, snap *cfg.Snapshot) VerifyCheck {
+	home := cfg.AgentsHome()
+	project := selectionProjectScope(cwd, snap)
+	scopes := selectionScopes(project)
+	sel := cfg.ProjectionSelectionOf(&snap.Effective)
+
+	notices := selectionMigrationNotices(snap)
+	notices = append(notices, selectionUnselectedNotices(home, cwd, project, scopes, sel)...)
+	notices = append(notices, settingsBackedHookNotices(home, scopes)...)
+	if len(notices) == 0 {
+		return VerifyCheck{selectionCheckName, verifyPass, selectionCleanDetail(sel)}
+	}
+	return VerifyCheck{selectionCheckName, verifyWarn, strings.Join(notices, selectionNoticeSep)}
+}
+
+// selectionProjectScope names the ~/.agents scope bucket this repo projects
+// into, mirroring the install path's rule: the manifest's own `project` when
+// declared, else the repo directory name.
+func selectionProjectScope(cwd string, snap *cfg.Snapshot) string {
+	if snap != nil && snap.Effective.Project != "" {
+		return snap.Effective.Project
+	}
+	return filepath.Base(cwd)
+}
+
+// selectionScopes are the buckets a project's hooks/rules projection draws
+// from: the shared global bucket plus the project's own.
+func selectionScopes(project string) []string {
+	if project == selectionGlobalScope {
+		return []string{selectionGlobalScope}
+	}
+	return []string{selectionGlobalScope, project}
+}
+
+// selectionCleanDetail explains a clean selection check, distinguishing the
+// two very different clean states: no project ever declared a list (the filter
+// is inactive and projection is byte-identical to its pre-selection behavior,
+// R10), versus a declared selection under which nothing is currently dropped.
+func selectionCleanDetail(sel cfg.ProjectionSelection) string {
+	active := activeSelectionKinds(sel)
+	if len(active) == 0 {
+		return "no hooks/rules/mcp selection declared in this chain; projection filter inactive"
+	}
+	return "selection active for " + strings.Join(active, ", ") +
+		"; nothing discovered is de-selected and no legacy declaration needs migrating"
+}
+
+// activeSelectionKinds names the set-kinds some scope in the chain declared a
+// list for, in a fixed order so the detail is deterministic.
+func activeSelectionKinds(sel cfg.ProjectionSelection) []string {
+	var out []string
+	for _, k := range selectionKindsOf(sel) {
+		if k.set.Active() {
+			out = append(out, k.name)
+		}
+	}
+	return out
+}
+
+// selectionKind pairs one set-kind's resolved selection with the discovery
+// that enumerates the store names that selection could filter.
+type selectionKind struct {
+	name     string
+	set      *cfg.SelectionSet
+	discover func() ([]string, error)
+}
+
+// selectionKindsOf lists the three projection-filtered kinds with no discovery
+// bound — used where only the names and active flags matter.
+func selectionKindsOf(sel cfg.ProjectionSelection) []selectionKind {
+	return []selectionKind{{name: "hooks", set: sel.Hooks}, {name: "rules", set: sel.Rules}, {name: "mcp", set: sel.MCP}}
+}
+
+// selectionUnselectedNotices builds the D14 present-but-unselected findings
+// for every kind whose selection is active. An inactive kind is skipped
+// outright — there is no filter, so nothing can be dropped by one, and probing
+// the store for it would be pure noise.
+//
+// It splits along the line D14 itself draws. hooks, rules and mcp are
+// filter-only by construction — no resolve path ever machine-fetches one into
+// a project scope, and their store entries are bundles, bare files and keys
+// inside a shared document rather than discrete fetched units — so a
+// name-level notice says all there is to say about them, at either scope. The
+// same holds for every GLOBAL-scope entry under R11, whatever its provenance.
+// Only the project-scope skills/agents buckets can hold content a resolve
+// actually fetched, so only those are classified per entry.
+func selectionUnselectedNotices(home, repoPath, project string, scopes []string, sel cfg.ProjectionSelection) []string {
+	kinds := []selectionKind{
+		{"hooks", sel.Hooks, func() ([]string, error) { return discoverHookBundleNames(home, scopes) }},
+		{"rules", sel.Rules, func() ([]string, error) { return discoverRuleNames(home, scopes) }},
+		{"mcp", sel.MCP, func() ([]string, error) { return platform.ListMergedMCPServerNames(home, project) }},
+	}
+	for _, bucket := range deselectionStoreBuckets(sel) {
+		kinds = append(kinds, globalScopeSelectionKind(home, bucket))
+	}
+	var out []string
+	for _, k := range kinds {
+		out = append(out, unselectedNoticeFor(k)...)
+	}
+	return append(out, projectScopeDeselectedNotices(home, repoPath, project, sel)...)
+}
+
+// deselectionStoreBuckets are the buckets a de-selection can actually prune:
+// the ones whose project-scope entries a resolve pass materializes from a
+// declared source, keyed by exactly the name the selection list carries.
+func deselectionStoreBuckets(sel cfg.ProjectionSelection) []platform.DeselectionTarget {
+	return []platform.DeselectionTarget{
+		{Bucket: platform.CanonicalBucketSkills, Selection: sel.Skills},
+		{Bucket: platform.CanonicalBucketAgents, Selection: sel.Agents},
+	}
+}
+
+// globalScopeSelectionKind reports one bucket's de-selected GLOBAL entries by
+// name. R11 makes them filter-only whatever their provenance, so there is no
+// per-entry question to ask — only the fact that they stopped projecting.
+func globalScopeSelectionKind(home string, bucket platform.DeselectionTarget) selectionKind {
+	return selectionKind{
+		name: string(bucket.Bucket) + " (global scope)",
+		set:  bucket.Selection,
+		discover: func() ([]string, error) {
+			return platform.ListScopedResourceNames(home, bucket.Bucket, selectionGlobalScope)
+		},
+	}
+}
+
+// projectScopeDeselectedNotices classifies each de-selected project-scope
+// store entry and reports the two filter-only outcomes D14 names —
+// promoted-and-unselected and present-but-unselected — separately from the
+// re-materializable one, which the next `da install` converges away.
+func projectScopeDeselectedNotices(home, repoPath, project string, sel cfg.ProjectionSelection) []string {
+	entries, err := platform.ScanDeselected(platform.DeselectionScan{
+		AgentsHome: home,
+		RepoPath:   repoPath,
+		Project:    project,
+		// The canonical home store is the one root install ALWAYS resolves
+		// from, so a link into it (or into the content-addressed artifact
+		// store under it) is recognizable offline. A link into a fetched
+		// source cache is not, and falls back to the never-delete reading —
+		// the safe direction for a read-only report.
+		FetchRoots: []string{home},
+	}, deselectionStoreBuckets(sel))
+	if err != nil {
+		return []string{"the project-scope store could not be audited against the selection: " + err.Error()}
+	}
+	var out []string
+	for _, entry := range entries {
+		out = append(out, deselectedEntryNotice(entry))
+	}
+	return out
+}
+
+// deselectedEntryNotice renders one classified entry. Every wording states
+// what actually happens to the copy on disk, because "it stopped projecting"
+// without "and it is still there" is the invisibility D14 exists to prevent.
+func deselectedEntryNotice(entry platform.DeselectedEntry) string {
+	switch entry.Origin {
+	case platform.OriginPromoted:
+		return fmt.Sprintf(
+			"%s %q is promoted and not selected: filter-only — the store copy is the only copy (the repo path is a link back into it) and de-selection never deletes it",
+			entry.Bucket, entry.Name)
+	case platform.OriginMachineFetched:
+		return fmt.Sprintf(
+			"%s %q is de-selected and machine-fetched: the next `da install` prunes this project-scope copy; re-selecting the name re-materializes it from the same source",
+			entry.Bucket, entry.Name)
+	default:
+		return fmt.Sprintf(
+			"%s %q is present but not selected: filter-only — it stops being projected and the store copy stays, because only machine-fetched, re-materializable content is ever pruned",
+			entry.Bucket, entry.Name)
+	}
+}
+
+// unselectedNoticeFor reports one kind's de-selected names, or the reason the
+// store could not be enumerated. A discovery failure is reported rather than
+// swallowed: silently reporting "nothing de-selected" off an unreadable store
+// is exactly the invisibility D14 forbids.
+func unselectedNoticeFor(k selectionKind) []string {
+	if !k.set.Active() {
+		return nil
+	}
+	discovered, err := k.discover()
+	if err != nil {
+		return []string{k.name + " selection could not be audited against the store: " + err.Error()}
+	}
+	unselected := cfg.UnselectedNames(k.set, discovered)
+	if len(unselected) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf(
+		"%s present but not selected: %s — de-selection is filter-only for these: the store copy is NOT deleted, it simply stops being projected; list the name (or drop the exclusion token that removed it) to project it again",
+		k.name, strings.Join(unselected, ", "))}
+}
+
+// settingsBackedHookNotices reports every hook event declared only inside a
+// platform settings file with no hook bundle of the same name. Those are
+// grandfathered always-on (D16) and the selection filter never sees them, so
+// an operator who de-selects "everything" would still have them firing.
+func settingsBackedHookNotices(home string, scopes []string) []string {
+	bundles, err := discoverHookBundleNames(home, scopes)
+	if err != nil {
+		return []string{"settings-backed hooks could not be audited against the hooks store: " + err.Error()}
+	}
+	known := make(map[string]struct{}, len(bundles))
+	for _, b := range bundles {
+		known[b] = struct{}{}
+	}
+	var out []string
+	for _, scope := range scopes {
+		events, evErr := platform.ListSettingsBackedHookEvents(home, scope)
+		if evErr != nil {
+			out = append(out, fmt.Sprintf("settings-backed hooks could not be read for scope %q: %v", scope, evErr))
+			continue
+		}
+		out = append(out, unbundledHookEventNotices(scope, events, known)...)
+	}
+	return out
+}
+
+// unbundledHookEventNotices renders the grandfathering warning for each
+// settings-backed event with no matching bundle name.
+func unbundledHookEventNotices(scope string, events []string, bundles map[string]struct{}) []string {
+	var out []string
+	for _, event := range events {
+		if _, ok := bundles[event]; ok {
+			continue
+		}
+		out = append(out, fmt.Sprintf(
+			"settings-backed hook %q (scope %q) has no hook bundle: it is grandfathered always-on and exempt from the selection filter; convert it to a named bundle under the hooks store to make it selectable",
+			event, scope))
+	}
+	return out
+}
+
+// selectionMigrationNotices renders every D16 accepted-with-warning
+// declaration the resolver recorded, naming the field and the layer that
+// declared it so the notice is actionable rather than merely informative.
+func selectionMigrationNotices(snap *cfg.Snapshot) []string {
+	warnings := snap.SelectionWarnings()
+	if len(warnings) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(warnings))
+	for _, w := range warnings {
+		out = append(out, fmt.Sprintf("%s declared by layer %q: %s", w.FieldPath, w.AttemptedByLayer, w.Outcome))
+	}
+	return out
+}
+
+// discoverHookBundleNames enumerates hook bundle names across the scopes a
+// project projects from. An absent bucket contributes nothing; any other read
+// failure propagates.
+func discoverHookBundleNames(home string, scopes []string) ([]string, error) {
+	var out []string
+	for _, scope := range scopes {
+		specs, err := platform.ListHookSpecs(home, scope)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		for _, spec := range specs {
+			out = cfg.AppendUnique(out, spec.Name)
+		}
+	}
+	return out, nil
+}
+
+// discoverRuleNames enumerates rule names — the canonical rule file STEM, the
+// identifier a rules selection list actually selects over — across the scopes
+// a project projects from.
+func discoverRuleNames(home string, scopes []string) ([]string, error) {
+	var out []string
+	for _, scope := range scopes {
+		files, err := platform.ListCanonicalRuleFiles(home, scope)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		for _, f := range files {
+			out = cfg.AppendUnique(out, strings.TrimSuffix(f.BaseName, filepath.Ext(f.BaseName)))
+		}
+	}
+	return out, nil
 }
