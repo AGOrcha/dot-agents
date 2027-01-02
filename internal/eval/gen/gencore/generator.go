@@ -49,21 +49,19 @@ type Generator struct {
 	repoRoot string // root KG file paths are relativized against (see normalize.go)
 }
 
-// New constructs a Generator for profile p backed by querier. It errors on a
-// nil querier or a Profile with nil required function fields, tagging the
-// message with the profile's error prefix. The repository root used to
-// relativize KG file paths is resolved from the process working directory
-// (mirroring commands/eval resolveRepoDir); newForRoot injects a fixed root.
-func New(querier *kgquery.Querier, p Profile) (*Generator, error) {
-	return newForRoot(querier, p, resolveRepoRoot())
-}
-
-// newForRoot is New with an explicit repository root. New resolves the root from
-// the working directory; tests inject a fixed root to exercise the absolute-path
-// (code-review-graph) normalization deterministically.
-func newForRoot(querier *kgquery.Querier, p Profile, repoRoot string) (*Generator, error) {
+// New constructs a Generator for profile p backed by querier, generating tasks
+// for the repository at repoRoot. repoRoot both bounds seed selection (only
+// symbols of that repository are eligible) and is the root KG file paths are
+// relativized against, so the caller names it once — `da eval` passes the same
+// value it opens the code graph with. It errors on a nil querier, an empty
+// repoRoot, or a Profile with nil required function fields, tagging the message
+// with the profile's error prefix.
+func New(querier *kgquery.Querier, p Profile, repoRoot string) (*Generator, error) {
 	if querier == nil {
 		return nil, fmt.Errorf("%s: querier is required", p.ErrPrefix)
+	}
+	if strings.TrimSpace(repoRoot) == "" {
+		return nil, fmt.Errorf("%s: repository root is required", p.ErrPrefix)
 	}
 	if err := validateProfile(p); err != nil {
 		return nil, fmt.Errorf("%s: %w", p.ErrPrefix, err)
@@ -91,10 +89,10 @@ func validateProfile(p Profile) error {
 	return nil
 }
 
-// Register constructs a Generator for profile p and adds it to r. It is a
-// convenience wrapper for the common wiring pattern.
-func Register(r *eval.Registry, querier *kgquery.Querier, p Profile) error {
-	g, err := New(querier, p)
+// Register constructs a Generator for profile p over the repository at repoRoot
+// and adds it to r. It is a convenience wrapper for the common wiring pattern.
+func Register(r *eval.Registry, querier *kgquery.Querier, p Profile, repoRoot string) error {
+	g, err := New(querier, p, repoRoot)
 	if err != nil {
 		return err
 	}
@@ -152,12 +150,15 @@ func (g *Generator) synthesize(ctx context.Context, tid string, opts eval.Genera
 // difficulty when want is empty). Seeds are evaluated in deterministic
 // qualified-name order guaranteed by SeedSymbols.
 func (g *Generator) findSeed(ctx context.Context, want eval.Difficulty) (seedResult, error) {
-	seeds, err := g.querier.SeedSymbols(ctx, g.profile.Language, seedLimit)
+	seeds, err := g.querier.SeedSymbols(ctx, g.profile.Language, seedLimit, g.repoRoot)
 	if err != nil {
 		return seedResult{}, fmt.Errorf("seed symbols: %w", err)
 	}
 	if len(seeds) == 0 {
-		return seedResult{}, fmt.Errorf("no %s symbols found in graph", g.profile.DisplayName)
+		return seedResult{}, fmt.Errorf(
+			"the code graph holds no %s symbols for %s; run 'da kg build' in that repository "+
+				"(or 'da kg update' if it is merely out of date)",
+			g.profile.DisplayName, g.repoRoot)
 	}
 	return pickMatchingSeed(ctx, g.querier, seeds, want)
 }
@@ -397,12 +398,21 @@ func (g *Generator) promptAddTestCoverage(r seedResult) string {
 	)
 }
 
+// isFileNode reports whether n is a file rather than a symbol. A file node's
+// qualified name IS its path — an absolute one in a code-review-graph ingestion
+// — so it is neither a useful "nearby symbol" nor something cleanSymbol can
+// reduce to a declaration name.
+func isFileNode(n graphstore.GraphNode) bool {
+	return n.Kind == graphstore.NodeKindFile
+}
+
 // neighborList returns a comma-separated list of up to maxNeighborNames symbols
-// in nbhd that are not the root, for use in prompts.
+// in nbhd that are not the root, for use in prompts. File nodes are omitted:
+// the list names symbols, and a file node carries a path, not a symbol name.
 func neighborList(nbhd kgquery.Neighborhood) string {
 	var names []string
 	for _, n := range nbhd.Nodes {
-		if n.QualifiedName == "" || n.QualifiedName == nbhd.Root.QualifiedName {
+		if n.QualifiedName == "" || n.QualifiedName == nbhd.Root.QualifiedName || isFileNode(n) {
 			continue
 		}
 		names = append(names, n.QualifiedName)

@@ -16,7 +16,7 @@ import (
 
 // runGen over the fixture graph writes a valid, parseable Go TaskSpec to stdout.
 func TestRunGenToStdout(t *testing.T) {
-	swapOpenReader(t, fixtureOpenReader)
+	useFixtureGraph(t)
 	var buf bytes.Buffer
 	if err := runGen(context.Background(), &buf, genOptions{language: "go"}, false); err != nil {
 		t.Fatalf("runGen: %v", err)
@@ -37,7 +37,7 @@ func TestRunGenToStdout(t *testing.T) {
 // With --json set, gen emits structured JSON (snake_case keys, parseable as
 // JSON) instead of YAML.
 func TestRunGenJSONToStdout(t *testing.T) {
-	swapOpenReader(t, fixtureOpenReader)
+	useFixtureGraph(t)
 	var buf bytes.Buffer
 	if err := runGen(context.Background(), &buf, genOptions{language: "go"}, true); err != nil {
 		t.Fatalf("runGen json: %v", err)
@@ -62,7 +62,7 @@ func TestRunGenJSONToStdout(t *testing.T) {
 
 // --json --out writes JSON (not YAML) to the file.
 func TestRunGenJSONToFile(t *testing.T) {
-	swapOpenReader(t, fixtureOpenReader)
+	useFixtureGraph(t)
 	out := filepath.Join(t.TempDir(), "task.json")
 	var buf bytes.Buffer
 	if err := runGen(context.Background(), &buf, genOptions{language: "go", out: out}, true); err != nil {
@@ -83,7 +83,7 @@ func TestRunGenJSONToFile(t *testing.T) {
 
 // --out writes the spec atomically and prints a confirmation.
 func TestRunGenToFile(t *testing.T) {
-	swapOpenReader(t, fixtureOpenReader)
+	useFixtureGraph(t)
 	out := filepath.Join(t.TempDir(), "task.yaml")
 	var buf bytes.Buffer
 	if err := runGen(context.Background(), &buf, genOptions{language: "go", out: out}, false); err != nil {
@@ -127,7 +127,7 @@ func TestYamlToJSONDecodeError(t *testing.T) {
 }
 
 func TestRunGenRegistryOpenError(t *testing.T) {
-	swapOpenReader(t, func() (graphstore.CodeGraphReader, func() error, error) {
+	swapOpenReader(t, func(string) (graphstore.CodeGraphReader, func() error, error) {
 		return fixtureReader(), nil, errFixture
 	})
 	if err := runGen(context.Background(), &bytes.Buffer{}, genOptions{language: "go"}, false); err == nil {
@@ -137,7 +137,7 @@ func TestRunGenRegistryOpenError(t *testing.T) {
 
 // A language with no seeds in the fixture graph fails at the generate stage.
 func TestRunGenNoSeedsForLanguage(t *testing.T) {
-	swapOpenReader(t, fixtureOpenReader)
+	useFixtureGraph(t)
 	if err := runGen(context.Background(), &bytes.Buffer{}, genOptions{language: "python"}, false); err == nil {
 		t.Fatal("python over a go-only fixture should fail to find a seed")
 	}
@@ -155,7 +155,7 @@ func TestGenerateAndWriteNoGeneratorForLanguage(t *testing.T) {
 
 // A write to a path whose parent dir does not exist fails in emitSpec.
 func TestGenerateAndWriteFileError(t *testing.T) {
-	reg, err := buildRegistry(fixtureReader())
+	reg, err := buildRegistry(fixtureReader(), fixtureRepo(t))
 	if err != nil {
 		t.Fatalf("buildRegistry: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestGenerateAndWriteFileError(t *testing.T) {
 // The --out confirmation write is not swallowed: the spec file is written, but a
 // failing confirmation writer surfaces as an error.
 func TestGenerateAndWriteConfirmError(t *testing.T) {
-	reg, err := buildRegistry(fixtureReader())
+	reg, err := buildRegistry(fixtureReader(), fixtureRepo(t))
 	if err != nil {
 		t.Fatalf("buildRegistry: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestGenerateAndWriteConfirmError(t *testing.T) {
 // Driving the assembled command through Execute with the real RunGen entry
 // point covers RunGen + genOptionsFrom + flag wiring end-to-end.
 func TestGenCommandExecute(t *testing.T) {
-	swapOpenReader(t, fixtureOpenReader)
+	useFixtureGraph(t)
 	cmd := newGenCmd(func(c *cobra.Command, _ []string) error { return RunGen(c, false) })
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)

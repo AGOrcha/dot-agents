@@ -3,11 +3,31 @@ package kgquery
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/AGOrcha/dot-agents/internal/eval"
 	"github.com/AGOrcha/dot-agents/internal/graphstore"
 )
+
+// repoDir creates a throwaway repository root holding every named file. Seed
+// selection keeps only symbols whose recorded file exists in the repository, so
+// a fixture's files have to be real for its nodes to be eligible.
+func repoDir(t *testing.T, files ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, f := range files {
+		p := filepath.Join(root, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir for %s: %v", f, err)
+		}
+		if err := os.WriteFile(p, []byte("package x\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", f, err)
+		}
+	}
+	return root
+}
 
 // fakeReader is a tiny in-memory CodeGraphReader used to back the Querier in
 // unit tests. It stubs only the read role (the narrow contract kgquery
@@ -166,7 +186,8 @@ func TestSeedSymbols(t *testing.T) {
 	f.addFileNode("t.go", graphstore.GraphNode{Kind: graphstore.NodeKindType, Name: "T", QualifiedName: "pkg.T", Language: "GO"}) // case-insensitive lang
 
 	q := mustNew(t, f)
-	seeds, err := q.SeedSymbols(context.Background(), eval.LanguageGo, 10)
+	root := repoDir(t, "z.go", "a.go", "m.py", "t.go")
+	seeds, err := q.SeedSymbols(context.Background(), eval.LanguageGo, 10, root)
 	if err != nil {
 		t.Fatalf("SeedSymbols: %v", err)
 	}
@@ -190,8 +211,9 @@ func TestSeedSymbolsDeterministic(t *testing.T) {
 	f.addFileNode("aaa.go", fn("pkg.Yyy", "go", 1, 2))
 	f.addFileNode("bbb.go", fn("pkg.Zzz", "go", 1, 2))
 	q := mustNew(t, f)
+	root := repoDir(t, "zzz.go", "yyy.go", "aaa.go", "bbb.go")
 
-	first, err := q.SeedSymbols(context.Background(), eval.LanguageGo, 2)
+	first, err := q.SeedSymbols(context.Background(), eval.LanguageGo, 2, root)
 	if err != nil {
 		t.Fatalf("SeedSymbols: %v", err)
 	}
@@ -200,7 +222,7 @@ func TestSeedSymbolsDeterministic(t *testing.T) {
 		t.Fatalf("cap picked wrong seeds (truncation defeated filtering?): %v", got)
 	}
 	for i := 0; i < 5; i++ {
-		again, err := q.SeedSymbols(context.Background(), eval.LanguageGo, 2)
+		again, err := q.SeedSymbols(context.Background(), eval.LanguageGo, 2, root)
 		if err != nil {
 			t.Fatalf("SeedSymbols run %d: %v", i, err)
 		}
@@ -215,7 +237,7 @@ func TestSeedSymbolsDedupesByQualifiedName(t *testing.T) {
 	// Same qualified name reported under two files collapses to one seed.
 	f.addFileNode("a.go", fn("pkg.Dup", "go", 1, 2))
 	f.addFileNode("b.go", fn("pkg.Dup", "go", 1, 2))
-	seeds, err := mustNew(t, f).SeedSymbols(context.Background(), eval.LanguageGo, 10)
+	seeds, err := mustNew(t, f).SeedSymbols(context.Background(), eval.LanguageGo, 10, repoDir(t, "a.go", "b.go"))
 	if err != nil {
 		t.Fatalf("SeedSymbols: %v", err)
 	}
@@ -225,30 +247,34 @@ func TestSeedSymbolsDedupesByQualifiedName(t *testing.T) {
 }
 
 func TestSeedSymbolsErrors(t *testing.T) {
+	root := repoDir(t, "a.go")
 	q := mustNew(t, newFake())
-	if _, err := q.SeedSymbols(context.Background(), eval.Language("cobol"), 5); err == nil {
+	if _, err := q.SeedSymbols(context.Background(), eval.Language("cobol"), 5, root); err == nil {
 		t.Error("invalid language should error")
 	}
-	if _, err := q.SeedSymbols(context.Background(), eval.LanguageGo, 0); err == nil {
+	if _, err := q.SeedSymbols(context.Background(), eval.LanguageGo, 0, root); err == nil {
 		t.Error("non-positive limit should error")
+	}
+	if _, err := q.SeedSymbols(context.Background(), eval.LanguageGo, 5, "  "); err == nil {
+		t.Error("blank repository root should error")
 	}
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := q.SeedSymbols(cancelled, eval.LanguageGo, 5); !errors.Is(err, context.Canceled) {
+	if _, err := q.SeedSymbols(cancelled, eval.LanguageGo, 5, root); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled ctx: got %v", err)
 	}
 
 	fFiles := newFake()
 	fFiles.filesErr = errors.New("files boom")
-	if _, err := mustNew(t, fFiles).SeedSymbols(context.Background(), eval.LanguageGo, 5); err == nil {
+	if _, err := mustNew(t, fFiles).SeedSymbols(context.Background(), eval.LanguageGo, 5, root); err == nil {
 		t.Error("GetAllFiles error should propagate")
 	}
 
 	fNodes := newFake()
 	fNodes.files = []string{"a.go"}
 	fNodes.nodesByFileErr["a.go"] = errors.New("nodes boom")
-	if _, err := mustNew(t, fNodes).SeedSymbols(context.Background(), eval.LanguageGo, 5); err == nil {
+	if _, err := mustNew(t, fNodes).SeedSymbols(context.Background(), eval.LanguageGo, 5, root); err == nil {
 		t.Error("GetNodesByFile error should propagate")
 	}
 
@@ -259,7 +285,7 @@ func TestSeedSymbolsErrors(t *testing.T) {
 	fMid.cancel = cancelMid
 	fMid.cancelOnListFiles = true
 	fMid.files = []string{"a.go"}
-	if _, err := mustNew(t, fMid).SeedSymbols(ctx, eval.LanguageGo, 5); !errors.Is(err, context.Canceled) {
+	if _, err := mustNew(t, fMid).SeedSymbols(ctx, eval.LanguageGo, 5, root); !errors.Is(err, context.Canceled) {
 		t.Errorf("mid-enumeration cancel: got %v", err)
 	}
 }

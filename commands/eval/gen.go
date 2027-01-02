@@ -73,7 +73,7 @@ func runGen(ctx context.Context, out io.Writer, opts genOptions, asJSON bool) er
 	if err := validateDifficulty(evalcore.Difficulty(opts.difficulty)); err != nil {
 		return err
 	}
-	reg, closeFn, err := kgRegistry()
+	reg, closeFn, err := kgRegistry(resolveRepoDir(""))
 	if err != nil {
 		return err
 	}

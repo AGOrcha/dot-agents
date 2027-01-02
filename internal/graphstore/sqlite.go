@@ -412,8 +412,21 @@ func (s *SQLiteStore) StoreFileNodesEdges(filePath string, nodes []NodeInfo, edg
 // Code graph — read
 // ---------------------------------------------------------------------------
 
+// nodeReadColumns and edgeReadColumns are the explicit projections every code-graph
+// read uses. They are NOT `SELECT *`: the upstream code-review-graph tool adds
+// columns of its own to the same tables (nodes.signature, nodes.community_id,
+// edges.confidence, edges.confidence_tier), and a star projection makes every
+// read of such a database fail with "expected N destination arguments in Scan".
+// Naming the columns pins the scan order to the columns scanNode/collectEdges
+// actually consume, so extra columns are simply ignored.
+const (
+	nodeReadColumns = "id, kind, name, qualified_name, file_path, line_start, line_end, " +
+		"language, parent_name, params, return_type, modifiers, is_test, file_hash, extra, updated_at"
+	edgeReadColumns = "id, kind, source_qualified, target_qualified, file_path, line, extra, updated_at"
+)
+
 func (s *SQLiteStore) GetNode(qualifiedName string) (*GraphNode, error) {
-	row := s.db.QueryRow("SELECT * FROM nodes WHERE qualified_name=?", qualifiedName)
+	row := s.db.QueryRow("SELECT "+nodeReadColumns+" FROM nodes WHERE qualified_name=?", qualifiedName)
 	n, err := scanNode(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -422,7 +435,7 @@ func (s *SQLiteStore) GetNode(qualifiedName string) (*GraphNode, error) {
 }
 
 func (s *SQLiteStore) GetNodesByFile(filePath string) ([]GraphNode, error) {
-	rows, err := s.db.Query("SELECT * FROM nodes WHERE file_path=?", filePath)
+	rows, err := s.db.Query("SELECT "+nodeReadColumns+" FROM nodes WHERE file_path=?", filePath)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +444,7 @@ func (s *SQLiteStore) GetNodesByFile(filePath string) ([]GraphNode, error) {
 }
 
 func (s *SQLiteStore) GetEdgesBySource(qualifiedName string) ([]GraphEdge, error) {
-	rows, err := s.db.Query("SELECT * FROM edges WHERE source_qualified=?", qualifiedName)
+	rows, err := s.db.Query("SELECT "+edgeReadColumns+" FROM edges WHERE source_qualified=?", qualifiedName)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +453,7 @@ func (s *SQLiteStore) GetEdgesBySource(qualifiedName string) ([]GraphEdge, error
 }
 
 func (s *SQLiteStore) GetEdgesByTarget(qualifiedName string) ([]GraphEdge, error) {
-	rows, err := s.db.Query("SELECT * FROM edges WHERE target_qualified=?", qualifiedName)
+	rows, err := s.db.Query("SELECT "+edgeReadColumns+" FROM edges WHERE target_qualified=?", qualifiedName)
 	if err != nil {
 		return nil, err
 	}
@@ -482,7 +495,7 @@ func (s *SQLiteStore) queryEdgesBatch(batch []string) ([]GraphEdge, error) {
 	for j, q := range batch {
 		args[j] = q
 	}
-	query := "SELECT * FROM edges WHERE source_qualified IN (" + placeholders + ")"
+	query := "SELECT " + edgeReadColumns + " FROM edges WHERE source_qualified IN (" + placeholders + ")"
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -515,7 +528,7 @@ func (s *SQLiteStore) SearchNodes(query string, limit int) ([]GraphNode, error) 
 	pattern := "%" + query + "%"
 	rows, err := s.queryContextGuarded(
 		ctx,
-		"SELECT * FROM nodes WHERE name LIKE ? OR qualified_name LIKE ? LIMIT ?",
+		"SELECT "+nodeReadColumns+" FROM nodes WHERE name LIKE ? OR qualified_name LIKE ? LIMIT ?",
 		pattern, pattern, limit,
 	)
 	if err != nil {
@@ -915,21 +928,55 @@ type nodeScanner interface {
 	Scan(dest ...any) error
 }
 
+// nullableNode holds the columns of `nodes` that the schema leaves nullable.
+// Databases da writes itself always populate them, but the code-review-graph
+// tool writes NULL for an absent parent scope, parameter list, return type or
+// modifier set — scanning those straight into a string field fails with
+// "converting NULL to string is unsupported". Reading them as nullable types
+// and taking the zero value for NULL keeps both shapes readable and leaves
+// da-written databases byte-identical in their results.
+type nullableNode struct {
+	lineStart  sql.NullInt64
+	lineEnd    sql.NullInt64
+	isTest     sql.NullInt64
+	language   sql.NullString
+	parentName sql.NullString
+	params     sql.NullString
+	returnType sql.NullString
+	modifiers  sql.NullString
+	fileHash   sql.NullString
+	extra      sql.NullString
+}
+
+// apply copies the scanned nullable columns onto n, substituting the zero
+// value for NULL. modifiers is scanned but deliberately not copied: the reader
+// has never surfaced it (the Postgres reader discards it the same way) and the
+// column is still listed so the scan stays aligned with nodeReadColumns.
+func (c *nullableNode) apply(n *GraphNode) {
+	n.LineStart = int(c.lineStart.Int64)
+	n.LineEnd = int(c.lineEnd.Int64)
+	n.IsTest = c.isTest.Int64 != 0
+	n.Language = c.language.String
+	n.ParentName = c.parentName.String
+	n.Params = c.params.String
+	n.ReturnType = c.returnType.String
+	n.FileHash = c.fileHash.String
+	n.Extra = decodeExtra(c.extra.String)
+}
+
 func scanNode(row nodeScanner) (*GraphNode, error) {
 	var n GraphNode
-	var isTest int
-	var extraStr, modifiers string
+	var c nullableNode
 	err := row.Scan(
 		&n.ID, &n.Kind, &n.Name, &n.QualifiedName, &n.FilePath,
-		&n.LineStart, &n.LineEnd, &n.Language, &n.ParentName,
-		&n.Params, &n.ReturnType, &modifiers, &isTest,
-		&n.FileHash, &extraStr, &n.UpdatedAt,
+		&c.lineStart, &c.lineEnd, &c.language, &c.parentName,
+		&c.params, &c.returnType, &c.modifiers, &c.isTest,
+		&c.fileHash, &c.extra, &n.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
-	n.IsTest = isTest != 0
-	n.Extra = decodeExtra(extraStr)
+	c.apply(&n)
 	return &n, nil
 }
 
@@ -949,15 +996,17 @@ func collectEdges(rows *sql.Rows) ([]GraphEdge, error) {
 	var result []GraphEdge
 	for rows.Next() {
 		var e GraphEdge
-		var extraStr string
+		var line sql.NullInt64
+		var extra sql.NullString
 		err := rows.Scan(
 			&e.ID, &e.Kind, &e.SourceQualified, &e.TargetQualified,
-			&e.FilePath, &e.Line, &extraStr, &e.UpdatedAt,
+			&e.FilePath, &line, &extra, &e.UpdatedAt,
 		)
 		if err != nil {
 			return nil, err
 		}
-		e.Extra = decodeExtra(extraStr)
+		e.Line = int(line.Int64)
+		e.Extra = decodeExtra(extra.String)
 		result = append(result, e)
 	}
 	return result, rows.Err()

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -166,11 +168,37 @@ func mustQuerier(t *testing.T, r graphstore.CodeGraphReader) *kgquery.Querier {
 
 func mustGenerator(t *testing.T, r graphstore.CodeGraphReader) *Generator {
 	t.Helper()
-	g, err := New(mustQuerier(t, r), testProfile)
+	g, err := New(mustQuerier(t, r), testProfile, repoFor(t, r))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	return g
+}
+
+// repoFor materialises every file the reader reports into a throwaway
+// repository root and returns it. Seed selection only considers symbols whose
+// file exists in the repository under evaluation, so a fixture's files have to
+// be real for its nodes to be eligible.
+func repoFor(t *testing.T, r graphstore.CodeGraphReader) string {
+	t.Helper()
+	files, _ := r.GetAllFiles()
+	return repoWith(t, files...)
+}
+
+// repoWith creates a throwaway repository root holding every named file.
+func repoWith(t *testing.T, files ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, f := range files {
+		p := filepath.Join(root, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir for %s: %v", f, err)
+		}
+		if err := os.WriteFile(p, []byte("package x\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", f, err)
+		}
+	}
+	return root
 }
 
 // simpleFakeReader returns a fakeReader seeded with a single easy Go symbol:
@@ -206,7 +234,7 @@ func mediumFakeReader() *fakeReader {
 // ---- New / Register -----------------------------------------------------------
 
 func TestNew_NilQuerier(t *testing.T) {
-	_, err := New(nil, testProfile)
+	_, err := New(nil, testProfile, t.TempDir())
 	if err == nil {
 		t.Fatal("New(nil) should return error")
 	}
@@ -267,7 +295,7 @@ func TestNew_MalformedProfile_NilFunc(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := New(q, tc.profile)
+			_, err := New(q, tc.profile, t.TempDir())
 			if err == nil {
 				t.Fatalf("New with %s should return error, not panic", tc.name)
 			}
@@ -279,7 +307,7 @@ func TestNew_MalformedProfile_NilFunc(t *testing.T) {
 }
 
 func TestNew_OK(t *testing.T) {
-	g, err := New(mustQuerier(t, simpleFakeReader()), testProfile)
+	g, err := New(mustQuerier(t, simpleFakeReader()), testProfile, t.TempDir())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -288,9 +316,22 @@ func TestNew_OK(t *testing.T) {
 	}
 }
 
+// TestNew_BlankRepoRoot pins that a generator cannot be built without the
+// repository it generates for: an unscoped generator would draw seeds from
+// whatever the graph happens to hold.
+func TestNew_BlankRepoRoot(t *testing.T) {
+	_, err := New(mustQuerier(t, simpleFakeReader()), testProfile, "  ")
+	if err == nil {
+		t.Fatal("New with a blank repo root should return error")
+	}
+	if !strings.Contains(err.Error(), testProfile.ErrPrefix) {
+		t.Errorf("error %q should carry the profile ErrPrefix", err)
+	}
+}
+
 func TestRegister_OK(t *testing.T) {
 	r := eval.NewRegistry()
-	if err := Register(r, mustQuerier(t, simpleFakeReader()), testProfile); err != nil {
+	if err := Register(r, mustQuerier(t, simpleFakeReader()), testProfile, t.TempDir()); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	if _, ok := r.Lookup(testProfile.Language); !ok {
@@ -301,16 +342,16 @@ func TestRegister_OK(t *testing.T) {
 func TestRegister_Duplicate(t *testing.T) {
 	r := eval.NewRegistry()
 	q := mustQuerier(t, simpleFakeReader())
-	if err := Register(r, q, testProfile); err != nil {
+	if err := Register(r, q, testProfile, t.TempDir()); err != nil {
 		t.Fatalf("first Register: %v", err)
 	}
-	if err := Register(r, q, testProfile); err == nil {
+	if err := Register(r, q, testProfile, t.TempDir()); err == nil {
 		t.Fatal("second Register should error on duplicate language")
 	}
 }
 
 func TestRegister_NilQuerier(t *testing.T) {
-	if err := Register(eval.NewRegistry(), nil, testProfile); err == nil {
+	if err := Register(eval.NewRegistry(), nil, testProfile, t.TempDir()); err == nil {
 		t.Fatal("Register(nil) should error")
 	}
 }
@@ -614,7 +655,7 @@ func TestGenerate_ComplexityError(t *testing.T) {
 		failAfter:  1,
 		failErr:    errors.New("source edge failure"),
 	}
-	g, err := New(mustQuerier(t, cfr), testProfile)
+	g, err := New(mustQuerier(t, cfr), testProfile, repoFor(t, cfr))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

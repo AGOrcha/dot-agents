@@ -298,7 +298,8 @@ func TestEnrichCLIError_MessageBasedBranches(t *testing.T) {
 		{"invalid_plan_status", errors.New("invalid plan status"), "draft"},
 		{"invalid_verify_status", errors.New("invalid verification status"), "partial"},
 		{"not_found_in_source", errors.New("not found in any source"), ".agentsrc.json"},
-		{"code_graph_not_built", errors.New("eval: code graph not built at /x/ops/graphstore.db"), "da kg build"},
+		{"code_graph_absent", errors.New("eval: no code graph at /x/.code-review-graph/graph.db; run 'da kg build' in /x"), "da kg build"},
+		{"code_graph_has_no_symbols", errors.New("gogen: the code graph holds no Go symbols for /x"), "da kg update"},
 		{"unknown_command", errors.New("unknown command"), "da --help"},
 	}
 	for _, tc := range tests {

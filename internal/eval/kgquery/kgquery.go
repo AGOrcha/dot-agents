@@ -66,13 +66,22 @@ type Complexity struct {
 // case-insensitive against the node's stored language, which is expected to be
 // the canonical lowercase form (e.g. "go", "python").
 //
-// The result is fully reproducible for a fixed graph state: the candidate set
-// is the COMPLETE node population, enumerated file-by-file via GetAllFiles +
-// GetNodesByFile (neither of which imposes a LIMIT), then deduped by qualified
-// name and put into a total order BEFORE the cap. There is no bounded,
-// unordered pre-filter step, so no valid seed can be silently dropped by
-// truncation and repeated runs (or a different backend) yield the same list.
-func (q *Querier) SeedSymbols(ctx context.Context, lang eval.Language, limit int) ([]graphstore.GraphNode, error) {
+// Seeds are confined to repoRoot, the repository the task is being generated
+// for: a file of the graph is considered only when its recorded path resolves
+// to a file that exists in that repository, and the returned nodes carry that
+// repo-relative path. A graph describing several projects, or one whose rows
+// outlived the files they came from, therefore contributes nothing instead of
+// seeding a task from another project or a path that no longer exists. See
+// repoScope for the resolution rule.
+//
+// The result is fully reproducible for a fixed graph and working tree state:
+// the candidate set is the COMPLETE in-scope node population, enumerated
+// file-by-file via GetAllFiles + GetNodesByFile (neither of which imposes a
+// LIMIT), then deduped by qualified name and put into a total order BEFORE the
+// cap. There is no bounded, unordered pre-filter step, so no valid seed can be
+// silently dropped by truncation and repeated runs (or a different backend)
+// yield the same list.
+func (q *Querier) SeedSymbols(ctx context.Context, lang eval.Language, limit int, repoRoot string) ([]graphstore.GraphNode, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -81,6 +90,9 @@ func (q *Querier) SeedSymbols(ctx context.Context, lang eval.Language, limit int
 	}
 	if limit <= 0 {
 		return nil, fmt.Errorf("kgquery: limit must be positive, got %d", limit)
+	}
+	if strings.TrimSpace(repoRoot) == "" {
+		return nil, fmt.Errorf("kgquery: repository root is required")
 	}
 	files, err := q.reader.GetAllFiles()
 	if err != nil {
@@ -91,23 +103,30 @@ func (q *Querier) SeedSymbols(ctx context.Context, lang eval.Language, limit int
 	// obvious and independent of the reader's file enumeration order.
 	sort.Strings(files)
 
-	candidates, err := q.collectSeedCandidates(ctx, files, strings.ToLower(string(lang)))
+	scope := newRepoScope(repoRoot, files)
+	candidates, err := q.collectSeedCandidates(ctx, files, strings.ToLower(string(lang)), scope)
 	if err != nil {
 		return nil, err
 	}
 	return rankSeeds(candidates, limit), nil
 }
 
-// collectSeedCandidates enumerates every node under files and keeps the ones
-// that are seed candidates for want (the lowercased language). It is keyed by
+// collectSeedCandidates enumerates the nodes of every in-scope file and keeps
+// the ones that are seed candidates for want (the lowercased language). Each
+// kept node's file path is rewritten to its repo-relative form. It is keyed by
 // qualified name so a symbol reported under more than one file path collapses
-// to a single, deterministically chosen candidate. ctx is honored per file so
-// a long enumeration is cancellable.
-func (q *Querier) collectSeedCandidates(ctx context.Context, files []string, want string) (map[string]graphstore.GraphNode, error) {
+// to a single, deterministically chosen candidate. Out-of-scope files are not
+// read at all — on a multi-project store that skips the bulk of the work. ctx
+// is honored per file so a long enumeration is cancellable.
+func (q *Querier) collectSeedCandidates(ctx context.Context, files []string, want string, scope repoScope) (map[string]graphstore.GraphNode, error) {
 	candidates := map[string]graphstore.GraphNode{}
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		rel := scope.relPath(f)
+		if rel == "" {
+			continue
 		}
 		nodes, err := q.reader.GetNodesByFile(f)
 		if err != nil {
@@ -115,6 +134,7 @@ func (q *Querier) collectSeedCandidates(ctx context.Context, files []string, wan
 		}
 		for _, n := range nodes {
 			if isSeedCandidate(n, want) {
+				n.FilePath = rel
 				candidates[n.QualifiedName] = n
 			}
 		}
