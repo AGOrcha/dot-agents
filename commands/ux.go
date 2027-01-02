@@ -146,13 +146,13 @@ func MaximumNArgsWithHints(n int, hints ...string) cobra.PositionalArgs {
 	}
 }
 
-func RangeArgsWithHints(min, max int, hints ...string) cobra.PositionalArgs {
+func RangeArgsWithHints(minArgs, maxArgs int, hints ...string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
-		if len(args) >= min && len(args) <= max {
+		if len(args) >= minArgs && len(args) <= maxArgs {
 			return nil
 		}
 		return UsageError(
-			fmt.Sprintf("%s expects between %d and %d arguments, got %d", cmd.CommandPath(), min, max, len(args)),
+			fmt.Sprintf("%s expects between %d and %d arguments, got %d", cmd.CommandPath(), minArgs, maxArgs, len(args)),
 			append([]string{
 				fmt.Sprintf(uxUsageHintFmt, cmd.UseLine()),
 				helpHintForCommand(cmd),

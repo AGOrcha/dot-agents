@@ -732,7 +732,7 @@ func platformOverride(spec HookSpec, platformID string) HookPlatformOverride {
 	return spec.PlatformOverrides[platformID]
 }
 
-func matcherForSpec(spec HookSpec, platformID string, fallback string) string {
+func matcherForSpec(spec HookSpec, platformID, fallback string) string {
 	if override := strings.TrimSpace(platformOverride(spec, platformID).Matcher); override != "" {
 		return override
 	}

@@ -341,7 +341,7 @@ func hookSentinelActivePath(projectPath, skill, runID string) (string, error) {
 // hookSentinelArchiveDir returns the durable archive directory for planID on
 // the supplied date (UTC YYYY-MM-DD). Per D5/Q2 the destination lives under
 // `.agents/history/<plan-id>/hook-sentinels/<YYYY-MM-DD>/`.
-func hookSentinelArchiveDir(projectPath, planID string, dateUTC string) string {
+func hookSentinelArchiveDir(projectPath, planID, dateUTC string) string {
 	return filepath.Join(projectPath, ".agents", "history", planID, "hook-sentinels", dateUTC)
 }
 

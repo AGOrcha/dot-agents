@@ -227,8 +227,9 @@ local_profile() {
 # script on stdin. Stdout is the remote command's stdout (callers capture it);
 # the remote script's exit status is this function's exit status.
 remote_bash() {
+  local script="$1"
   # shellcheck disable=SC2086
-  $SSH_CMD "\"$BOX_BASH\" -s" <<<"$1"
+  $SSH_CMD "\"$BOX_BASH\" -s" <<<"$script"
 }
 
 # ensure_box_clone — make sure the gate-cross-OWNED clone exists on the box and

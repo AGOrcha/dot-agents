@@ -686,7 +686,7 @@ func validatePriorFoldBack(prior *foldBackArtifact, in *foldBackUpsertInputs) er
 	return nil
 }
 
-func assignFoldBackArtifactIdentity(artifact *foldBackArtifact, prior *foldBackArtifact, priorExists bool, slug string, ts int64) {
+func assignFoldBackArtifactIdentity(artifact, prior *foldBackArtifact, priorExists bool, slug string, ts int64) {
 	switch {
 	case priorExists:
 		artifact.ID = prior.ID

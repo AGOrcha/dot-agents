@@ -150,11 +150,11 @@ func commaInt(n int) string {
 	return b.String()
 }
 
-func truncate(s string, max int) string {
-	if len(s) <= max {
+func truncate(s string, maxLen int) string {
+	if len(s) <= maxLen {
 		return s
 	}
-	return s[:max]
+	return s[:maxLen]
 }
 
 func formatTimestamp(ts string) string {

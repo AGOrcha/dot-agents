@@ -708,7 +708,7 @@ func countManagedFileOK(path string, warn *int) int {
 	return 1
 }
 
-func addManagedCounts(ok, warn *int, files []string, dirs []string) {
+func addManagedCounts(ok, warn *int, files, dirs []string) {
 	for _, path := range files {
 		*ok += countManagedFileOK(path, warn)
 	}
