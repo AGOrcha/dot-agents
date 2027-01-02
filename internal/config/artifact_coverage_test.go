@@ -178,6 +178,67 @@ func TestArtCovPublishStagedEntry_ConcurrentEntryFailsVerification(t *testing.T)
 	}
 }
 
+// TestArtCovPublishStagedEntry_VerifyErrorIsSurfaced: when the concurrent entry
+// cannot be READ at all, the I/O error itself is reported rather than being
+// collapsed into the "failed integrity verification" tamper verdict, so an
+// operator can tell an unreadable entry from a corrupt one.
+func TestArtCovPublishStagedEntry_VerifyErrorIsSurfaced(t *testing.T) {
+	home := t.TempDir()
+	storePath := filepath.Join(home, "store")
+	artCovMkdirWrite(t, storePath, "f", "x")
+	staging := filepath.Join(home, "staging")
+	artCovMkdirWrite(t, staging, "f", "x")
+
+	orig := storeWalkRelFn
+	t.Cleanup(func() { storeWalkRelFn = orig })
+	storeWalkRelFn = func(string, string) (string, error) { return "", artCovBoom }
+
+	hit, err := publishStagedEntry(staging, storePath, "sha256:"+strings.Repeat("0", 64))
+	if !errors.Is(err, artCovBoom) {
+		t.Fatalf("expected the verify I/O error to be surfaced, got %v", err)
+	}
+	if hit {
+		t.Fatal("expected hit=false when the concurrent entry could not be verified")
+	}
+}
+
+// TestArtCovVerifyOrQuarantineVanishedEntryIsAMiss: an entry that disappears
+// between the stat and the content walk is a clean miss, not corruption. The
+// rival that removed it (a concurrent publish or quarantine) owns the path
+// now, so quarantining on its behalf would rename the rival's good entry
+// aside. The walk's not-exist error must therefore leave the path untouched
+// and let the caller re-extract.
+func TestArtCovVerifyOrQuarantineVanishedEntryIsAMiss(t *testing.T) {
+	home := t.TempDir()
+	bundle := testBundle(t, map[string]string{"SKILL.md": "authentic\n"})
+	storePath, _, _, err := MaterializeToStore(home, "skills", bundle)
+	if err != nil {
+		t.Fatalf("seed materialize: %v", err)
+	}
+
+	orig := storeWalkRelFn
+	t.Cleanup(func() { storeWalkRelFn = orig })
+	// Delete the entry from under the walk, exactly as a rival materializer's
+	// rename would, then let the real Rel run so the subsequent read is the
+	// one that reports not-exist.
+	storeWalkRelFn = func(base, target string) (string, error) {
+		_ = os.RemoveAll(storePath)
+		return orig(base, target)
+	}
+
+	verified, err := verifyOrQuarantineExisting(storePath, bundleContentDigest(bundle))
+	if err != nil {
+		t.Fatalf("a vanished entry must be a clean miss, got error %v", err)
+	}
+	if verified {
+		t.Fatal("a vanished entry must not be reported as verified")
+	}
+	corrupt, _ := filepath.Glob(storePath + ".corrupt-*")
+	if len(corrupt) != 0 {
+		t.Fatalf("a vanished entry must not be quarantined, found %v", corrupt)
+	}
+}
+
 // TestArtCovPublishStagedEntry_RenameFailureNoEntry: a plain rename failure with
 // no pre-existing store entry is surfaced (hit=false).
 func TestArtCovPublishStagedEntry_RenameFailureNoEntry(t *testing.T) {
