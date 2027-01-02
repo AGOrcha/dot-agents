@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/AGOrcha/dot-agents/internal/config"
+	"github.com/AGOrcha/dot-agents/internal/fsops"
 	"github.com/AGOrcha/dot-agents/internal/platform"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/sys/execabs"
@@ -609,7 +610,9 @@ func writeIterLogEntry(iterPath string, entry *iterLogEntry) error {
 	}
 	const header = "# yaml-language-server: $schema=../../../../schemas/workflow-iter-log.schema.json\n"
 	content := []byte(header + string(body))
-	if err := osWriteFile(iterPath, content, 0644); err != nil {
+	// The dashboard reads the record as soon as it appears, so it must never be
+	// visible half-written.
+	if err := fsops.WriteFileAtomic(iterPath, content); err != nil {
 		return fmt.Errorf("write iter log: %w", err)
 	}
 	return nil

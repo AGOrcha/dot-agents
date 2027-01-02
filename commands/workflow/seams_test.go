@@ -408,15 +408,34 @@ func newValidIterLogEntry() *iterLogEntry {
 }
 
 func TestWriteIterLogEntry_WriteError(t *testing.T) {
-	tmp := t.TempDir()
-	iterPath := filepath.Join(tmp, "iter-1.yaml")
-
-	sentinel := errors.New("write boom")
-	withWriteFileStub(t, func(string, []byte, os.FileMode) error { return sentinel })
+	iterPath := filepath.Join(t.TempDir(), "missing", "iter-1.yaml")
 
 	err := writeIterLogEntry(iterPath, newValidIterLogEntry())
-	if !errors.Is(err, sentinel) {
-		t.Fatalf("expected write sentinel wrapped, got %v", err)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want os.ErrNotExist", err)
+	}
+}
+
+// A rewrite must replace the record, not truncate it in place, or a reader can
+// see it empty. A hard link to the old record shows which one happened.
+func TestWriteIterLogEntry_ReplacesRecord(t *testing.T) {
+	dir := t.TempDir()
+	iterPath, oldRecord := filepath.Join(dir, "iter-1.yaml"), filepath.Join(dir, "old")
+	if err := os.WriteFile(iterPath, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(iterPath, oldRecord); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeIterLogEntry(iterPath, newValidIterLogEntry()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(oldRecord); err != nil || string(got) != "old" {
+		t.Errorf("old record = %q, %v; want it untouched", got, err)
+	}
+	if got, err := os.ReadFile(iterPath); err != nil || !strings.Contains(string(got), "iteration: 1") {
+		t.Errorf("new record = %q, %v", got, err)
 	}
 }
 
