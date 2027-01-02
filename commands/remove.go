@@ -126,7 +126,8 @@ func printRemovePreview(projectName, projectPath string, cleanDirs bool) {
 		"opencode.json and .opencode/agent/* (symlinks)",
 		".github/copilot-instructions.md (symlink)",
 		".agents/skills/* and .github/agents/*.agent.md (symlinks)",
-		".vscode/mcp.json and .claude/settings.local.json (symlinks)",
+		".vscode/mcp.json and .mcp.json  (rendered files)",
+		".claude/settings.local.json     (symlink)",
 	)
 	ui.PreviewSection("From ~/.agents/config.json:",
 		"Project registration for '"+projectName+"'",

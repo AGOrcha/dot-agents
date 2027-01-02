@@ -74,7 +74,9 @@ func (f fakeInstallPlatform) Version() string                  { return "" }
 func (f fakeInstallPlatform) RemoveLinks(string, string) error { return nil }
 func (f fakeInstallPlatform) HasDeprecatedFormat(string) bool  { return false }
 func (f fakeInstallPlatform) DeprecatedDetails(string) string  { return "" }
-func (f fakeInstallPlatform) CreateLinks(string, string) error { return f.linkErr }
+func (f fakeInstallPlatform) CreateLinks(string, string, config.ProjectionSelection) error {
+	return f.linkErr
+}
 func (f fakeInstallPlatform) SharedTargetIntents(string) ([]platform.ResourceIntent, error) {
 	if f.intentErr != nil {
 		return nil, f.intentErr
@@ -1673,7 +1675,7 @@ func TestCreateInstallPlatformLink_DryRun(t *testing.T) {
 	defer func() { Flags = saved }()
 
 	for _, p := range platform.All() {
-		if err := createInstallPlatformLink(p, "p", filepath.Join(tmp, "p")); err != nil {
+		if err := createInstallPlatformLink(p, "p", filepath.Join(tmp, "p"), config.ProjectionSelection{}); err != nil {
 			t.Fatalf("createInstallPlatformLink dry-run: %v", err)
 		}
 	}
@@ -2279,7 +2281,7 @@ func TestCreateInstallPlatformLink_CreateLinksError(t *testing.T) {
 	defer func() { Flags = saved }()
 
 	p := fakeInstallPlatform{id: "boom", installed: true, linkErr: errors.New("link failed")}
-	if err := createInstallPlatformLink(p, "p", t.TempDir()); err == nil {
+	if err := createInstallPlatformLink(p, "p", t.TempDir(), config.ProjectionSelection{}); err == nil {
 		t.Fatal("expected installed platform link failure to be returned")
 	}
 }

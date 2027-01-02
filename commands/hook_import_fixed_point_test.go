@@ -6,6 +6,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/AGOrcha/dot-agents/internal/config"
 	"github.com/AGOrcha/dot-agents/internal/platform"
 )
 
@@ -100,7 +101,7 @@ func renderHooks(t *testing.T, platformID, repoPath string) {
 	if p == nil {
 		t.Fatalf("unknown platform %q", platformID)
 	}
-	if err := p.CreateLinks("global", repoPath); err != nil {
+	if err := p.CreateLinks("global", repoPath, config.ProjectionSelection{}); err != nil {
 		t.Fatalf("%s CreateLinks: %v", platformID, err)
 	}
 }

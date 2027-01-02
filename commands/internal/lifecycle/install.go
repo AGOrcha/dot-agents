@@ -224,7 +224,7 @@ func runInstall(strict bool, deps InstallDeps, opts installOptions) error {
 		return err
 	}
 
-	if err := createInstallPlatformLinks(projectName, projectPath, opts, packagesUnits, packagesParticipated); err != nil {
+	if err := createInstallPlatformLinks(projectName, projectPath, snap, opts, packagesUnits, packagesParticipated); err != nil {
 		return err
 	}
 	ensureManagedGitignoreForInstall(projectPath, snap, deps)
@@ -453,11 +453,17 @@ func RegisterInstallProject(projectName, projectPath string, deps InstallDeps) e
 	return nil
 }
 
-func createInstallPlatformLinks(projectName, projectPath string, opts installOptions, units []platform.ResolvedUnit, packagesParticipated bool) error {
-	return createInstallPlatformLinksFor(projectName, projectPath, platform.All(), opts, units, packagesParticipated)
+func createInstallPlatformLinks(projectName, projectPath string, snap *config.Snapshot, opts installOptions, units []platform.ResolvedUnit, packagesParticipated bool) error {
+	return createInstallPlatformLinksFor(projectName, projectPath, snap, platform.All(), opts, units, packagesParticipated)
 }
 
-func createInstallPlatformLinksFor(projectName, projectPath string, platforms []platform.Platform, opts installOptions, units []platform.ResolvedUnit, packagesParticipated bool) error {
+// createInstallPlatformLinksFor resolves the projection name-selection ONCE
+// for this project (D12/D13) and hands the same value to every platform, so
+// the platforms in one install can never disagree about which hook bundles,
+// rules, and MCP servers the layer stack selected. snap is the snapshot
+// install already resolved (installSnapshot); a nil one makes
+// EffectiveProjectionSelection fall back to a read-only Frozen resolve.
+func createInstallPlatformLinksFor(projectName, projectPath string, snap *config.Snapshot, platforms []platform.Platform, opts installOptions, units []platform.ResolvedUnit, packagesParticipated bool) error {
 	ui.Section("Creating platform links")
 	config.SetWindowsMirrorContext(projectPath)
 
@@ -465,8 +471,9 @@ func createInstallPlatformLinksFor(projectName, projectPath string, platforms []
 		return err
 	}
 
+	sel := EffectiveProjectionSelection(projectPath, snap)
 	for _, p := range platforms {
-		if err := createInstallPlatformLink(p, projectName, projectPath); err != nil {
+		if err := createInstallPlatformLink(p, projectName, projectPath, sel); err != nil {
 			return err
 		}
 	}
@@ -514,7 +521,7 @@ func runInstallSharedTargetsFor(projectName, projectPath string, platforms []pla
 
 // createInstallPlatformLink refreshes (or skips) the link bundle for a
 // single platform during install, honoring verbose / dry-run flags.
-func createInstallPlatformLink(p platform.Platform, projectName, projectPath string) error {
+func createInstallPlatformLink(p platform.Platform, projectName, projectPath string, sel config.ProjectionSelection) error {
 	if !p.IsInstalled() {
 		if Flags.Verbose {
 			ui.Skip(p.DisplayName() + " (not installed)")
@@ -525,7 +532,7 @@ func createInstallPlatformLink(p platform.Platform, projectName, projectPath str
 		ui.DryRun("refresh " + p.DisplayName() + " links")
 		return nil
 	}
-	if err := p.CreateLinks(projectName, projectPath); err != nil {
+	if err := p.CreateLinks(projectName, projectPath, sel); err != nil {
 		return fmt.Errorf("%s links: %w", p.DisplayName(), err)
 	}
 	ui.Bullet("ok", p.DisplayName()+" links created")
@@ -659,20 +666,39 @@ func runInstallGenerate(deps InstallDeps, opts installOptions) error {
 }
 
 // describeStringsOrBool renders an optional hooks/mcp declaration for the
-// --dry-run preview. A nil pointer means the key will be OMITTED from the
-// manifest (deferring to the layer stack), which is materially different from
-// an explicit `false`, so the preview must not collapse the two.
+// --dry-run preview. Those keys are name-selection lists now (D12/D13), so the
+// preview has four materially different realities to keep apart:
+//
+//   - ABSENT (nil pointer): the key will be omitted from the manifest and the
+//     answer comes from the layer stack.
+//   - A DECLARED list: the names and `!name`/`!*` tokens this manifest
+//     contributes to the merge — the only form that can activate the filter.
+//   - A DECLARED but EMPTY list: a real declaration that contributes nothing,
+//     which D12 defines as equivalent to absent (an empty list never masks and
+//     never activates the filter; `!*` is how you select nothing).
+//   - The RETIRED bool form (Names == nil alongside All): still parsed and
+//     round-tripped so an untouched manifest is never silently rewritten, but
+//     no longer consumed — D16 resolves it as absent.
+//
+// Collapsing any pair of those would leave a user reviewing
+// `da install --generate --dry-run` unable to tell which one they are about to
+// get — the retired `false` in particular looks like a mask and is not one.
 func describeStringsOrBool(s *config.StringsOrBool) string {
-	if s == nil {
+	switch {
+	case s == nil:
 		return "(absent — inherited from config layers)"
+	case s.Names == nil:
+		return fmt.Sprintf("%v (retired bool form — ignored, resolves as absent)", s.All)
+	case len(s.Names) == 0:
+		return "[] (empty selection list — equivalent to absent)"
+	default:
+		return fmt.Sprintf("%v (selection list)", s.Names)
 	}
-	if len(s.Names) > 0 {
-		return fmt.Sprintf("%v", s.Names)
-	}
-	return fmt.Sprintf("%v", s.All)
 }
 
-// describeOptionalBool is the bool analog of describeStringsOrBool.
+// describeOptionalBool renders `settings`, which stayed a plain scalar knob
+// rather than becoming a selection list. Absent must still be rendered
+// distinctly from an explicit false: only the latter wins the layer merge.
 func describeOptionalBool(b *bool) string {
 	if b == nil {
 		return "(absent — inherited from config layers)"
