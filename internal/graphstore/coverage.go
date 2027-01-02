@@ -11,12 +11,12 @@ import (
 // coverageFile is the sidecar a workspace build writes next to the graph
 // database, recording which repository roots that build actually covered.
 //
-// It exists so readiness can tell three different empty submodules apart: one
-// the build never looked at (missing — the defect), one the operator
-// deliberately excluded, and one the build did index and found no symbols in
-// (a docs-only or unsupported-language submodule). Without the record, the
-// last two look identical to the first and a legitimately partial workspace
-// could never report ready again.
+// It exists so readiness can tell three different empty member repositories
+// apart: one the build never looked at (missing — the defect), one the
+// operator deliberately excluded, and one the build did index and found no
+// symbols in (a docs-only or unsupported-language member). Without the
+// record, the last two look identical to the first and a legitimately partial
+// workspace could never report ready again.
 const coverageFile = "da-workspace.json"
 
 // buildCoverage is the sidecar's contents.
@@ -24,9 +24,10 @@ type buildCoverage struct {
 	// SchemaVersion guards future format changes; an unrecognized version is
 	// treated as no record at all.
 	SchemaVersion int `json:"schema_version"`
-	// Indexed lists the submodule paths the last build indexed.
+	// Indexed lists the member-repository paths the last build indexed.
 	Indexed []string `json:"indexed,omitempty"`
-	// Excluded lists the submodule paths the last build was told to skip.
+	// Excluded lists the member-repository paths the last build was told to
+	// skip.
 	Excluded []string `json:"excluded,omitempty"`
 }
 
@@ -38,10 +39,11 @@ func coveragePath(repoRoot string) string {
 	return filepath.Join(filepath.Dir(CRGDBPath(repoRoot)), coverageFile)
 }
 
-// indexed reports whether the last build indexed this submodule.
+// indexed reports whether the last build indexed this member repository.
 func (c buildCoverage) indexed(path string) bool { return containsPath(c.Indexed, path) }
 
-// excluded reports whether the last build was told to skip this submodule.
+// excluded reports whether the last build was told to skip this member
+// repository.
 func (c buildCoverage) excluded(path string) bool { return containsPath(c.Excluded, path) }
 
 func containsPath(paths []string, want string) bool {
@@ -73,11 +75,11 @@ func readCoverage(repoRoot string) buildCoverage {
 // was told to skip.
 func writeCoverage(repoRoot string, plan WorkspacePlan) error {
 	c := buildCoverage{SchemaVersion: coverageSchemaVersion}
-	for _, root := range plan.Submodules() {
+	for _, root := range plan.MemberRoots() {
 		c.Indexed = append(c.Indexed, root.Path)
 	}
 	for _, skipped := range plan.Skipped {
-		if skipped.Reason == SkipReasonExcluded {
+		if skipped.Reason == excludeReason(skipped.Kind) {
 			c.Excluded = append(c.Excluded, skipped.Path)
 		}
 	}

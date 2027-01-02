@@ -338,7 +338,7 @@ structured project memory, bridge queries, and code-to-note context.
 | Command | Description |
 |---------|-------------|
 | `kg build` | Full code graph build (re-parse all files via code-review-graph) |
-| `kg build --no-recurse-submodules` | Index the superproject only; skipped submodules are still reported |
+| `kg build --no-recurse-submodules` | Index the workspace root only; skipped member repositories are still reported |
 | `kg update` | Incremental code graph update (changed files only) |
 | `kg code-status` | Show code graph stats (nodes, edges, languages, per-root breakdown) |
 | `kg changes` | Detect change impact in the current diff |
@@ -348,22 +348,27 @@ structured project memory, bridge queries, and code-to-note context.
 | `kg postprocess` | Rebuild flows, communities, and FTS index |
 | `kg link add\|list\|remove` | Manage note→code symbol cross-references |
 
-In a superproject, `kg build` indexes every initialized submodule as well as the
-root and merges their graphs under a per-repository namespace
-(`<submodule-path>::<qualified-name>`), then runs one postprocess pass over the
-merged result. `kg code-status` reports the counts per root.
+In a workspace, `kg build` indexes every member repository as well as the root
+and merges their graphs under a per-repository namespace
+(`<member-path>::<qualified-name>`), then runs one postprocess pass over the
+merged result. A member is either a gitlink **submodule** the root's index
+tracks, or a plain **nested repository** — a checkout inside the root's working
+tree that the index does not mention at all, which is what a workspace whose
+members were cloned rather than submodule-added is made of. `kg code-status`
+reports the counts per root and names each root's kind.
 
-A submodule that is present in the checkout but absent from the graph — an
-uninitialized one, or one a build never reached — puts the graph in the
-`incomplete` state rather than `ready`, and `--require-graph` consumers refuse
-it. Two things are *not* incomplete: a submodule the build indexed and found no
-symbols in, and one excluded with `--no-recurse-submodules`. Each build records
-which roots it covered (`.code-review-graph/da-workspace.json`) so later status
-reads can tell those apart from a root that was never looked at; both are still
-named in the per-root breakdown.
+A member that is present in the checkout but absent from the graph — an
+uninitialized submodule, or a member a build never reached — puts the graph in
+the `incomplete` state rather than `ready`, and `--require-graph` consumers
+refuse it. Two things are *not* incomplete: a member the build indexed and
+found no symbols in, and one excluded with `--no-recurse-submodules` (which
+excludes nested repositories too). Each build records which roots it covered
+(`.code-review-graph/da-workspace.json`) so later status reads can tell those
+apart from a root that was never looked at; both are still named in the
+per-root breakdown.
 
-An incremental `kg update` covers the superproject only — run `kg build` to
-refresh submodules.
+An incremental `kg update` covers the workspace root only — run `kg build` to
+refresh member repositories.
 
 ## Sync
 

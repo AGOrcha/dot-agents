@@ -136,7 +136,7 @@ func submoduleFiles(repoRoot string, entry *index.Entry, recurseSubmodules bool,
 		return nil, nil
 	}
 	abs := filepath.Join(repoRoot, filepath.FromSlash(entry.Name))
-	if !submoduleInitialized(abs) {
+	if !repoCheckedOut(abs) {
 		return nil, nil
 	}
 	inner, err := enumerateTrackedFiles(abs, true, depth+1)

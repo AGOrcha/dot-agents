@@ -1,6 +1,7 @@
 package graphstore
 
 import (
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -44,14 +45,14 @@ func TestEnumerateTrackedFiles_PlainEnumerationMissesSubmoduleFiles(t *testing.T
 	}
 }
 
-// TestDiscoverSubmodules_FindsInitializedGitlink pins discovery against a real
+// TestDiscoverMemberRepos_FindsInitializedGitlink pins discovery against a real
 // `git submodule add`.
-func TestDiscoverSubmodules_FindsInitializedGitlink(t *testing.T) {
+func TestDiscoverMemberRepos_FindsInitializedGitlink(t *testing.T) {
 	super := superprojectFixture(t)
 
-	subs, err := DiscoverSubmodules(super)
+	subs, err := DiscoverMemberRepos(super)
 	if err != nil {
-		t.Fatalf("DiscoverSubmodules: %v", err)
+		t.Fatalf("DiscoverMemberRepos: %v", err)
 	}
 	if len(subs) != 1 {
 		t.Fatalf("expected 1 submodule, got %d (%+v)", len(subs), subs)
@@ -67,10 +68,10 @@ func TestDiscoverSubmodules_FindsInitializedGitlink(t *testing.T) {
 	}
 }
 
-// TestDiscoverSubmodules_NestedSubmodule proves discovery descends: a
+// TestDiscoverMemberRepos_NestedSubmodule proves discovery descends: a
 // submodule that itself carries a submodule yields both roots, with the nested
 // path spelled relative to the outermost superproject.
-func TestDiscoverSubmodules_NestedSubmodule(t *testing.T) {
+func TestDiscoverMemberRepos_NestedSubmodule(t *testing.T) {
 	requireGit(t)
 	base := t.TempDir()
 	leaf := initRepo(t, filepath.Join(base, "leaf"), map[string]string{"leaf.go": "package leaf\n"})
@@ -81,9 +82,9 @@ func TestDiscoverSubmodules_NestedSubmodule(t *testing.T) {
 	// `submodule add` clones without recursing, so initialize the nested one.
 	runGitFixture(t, super, "submodule", "update", "--init", "--recursive")
 
-	subs, err := DiscoverSubmodules(super)
+	subs, err := DiscoverMemberRepos(super)
 	if err != nil {
-		t.Fatalf("DiscoverSubmodules: %v", err)
+		t.Fatalf("DiscoverMemberRepos: %v", err)
 	}
 	var paths []string
 	for _, s := range subs {
@@ -95,11 +96,11 @@ func TestDiscoverSubmodules_NestedSubmodule(t *testing.T) {
 	}
 }
 
-// TestDiscoverSubmodules_NotAGitRepo: a non-repo directory yields an error
+// TestDiscoverMemberRepos_NotAGitRepo: a non-repo directory yields an error
 // rather than a false "no submodules here" answer.
-func TestDiscoverSubmodules_NotAGitRepo(t *testing.T) {
+func TestDiscoverMemberRepos_NotAGitRepo(t *testing.T) {
 	requireGit(t)
-	if _, err := DiscoverSubmodules(t.TempDir()); err == nil {
+	if _, err := DiscoverMemberRepos(t.TempDir()); err == nil {
 		t.Fatal("expected an error outside a git repository")
 	}
 }
@@ -124,11 +125,11 @@ func TestPlanWorkspace_RecursesIntoSubmodule(t *testing.T) {
 	if len(plan.Roots) != 2 {
 		t.Fatalf("expected 2 roots, got %+v", plan.Roots)
 	}
-	if plan.Roots[0].Path != "." || plan.Roots[0].Scope != "" {
-		t.Errorf("superproject root = %+v, want path=. and an empty scope", plan.Roots[0])
+	if plan.Roots[0].Path != "." || plan.Roots[0].Scope != "" || plan.Roots[0].Kind != RootKindSuperproject {
+		t.Errorf("workspace root = %+v, want path=. kind=superproject and an empty scope", plan.Roots[0])
 	}
 	sub := plan.Roots[1]
-	if sub.Path != "vendor/lib" || sub.Scope != "vendor/lib" || sub.Files != 3 {
+	if sub.Path != "vendor/lib" || sub.Scope != "vendor/lib" || sub.Files != 3 || sub.Kind != RootKindSubmodule {
 		t.Errorf("submodule root = %+v, want vendor/lib with 3 files", sub)
 	}
 	if plan.RootOnlyFiles != 4 || plan.Files() != 7 {
@@ -137,11 +138,11 @@ func TestPlanWorkspace_RecursesIntoSubmodule(t *testing.T) {
 	if len(plan.Skipped) != 0 {
 		t.Errorf("nothing should be skipped, got %+v", plan.Skipped)
 	}
-	if got := plan.Summary(); !strings.Contains(got, "vendor/lib: 3 files") {
-		t.Errorf("Summary() = %q, want it to name the submodule and its file count", got)
+	if got := plan.Summary(); !strings.Contains(got, "vendor/lib (submodule): 3 files") {
+		t.Errorf("Summary() = %q, want it to name the submodule, its kind and its file count", got)
 	}
-	if len(plan.Submodules()) != 1 {
-		t.Errorf("Submodules() = %+v", plan.Submodules())
+	if len(plan.MemberRoots()) != 1 {
+		t.Errorf("MemberRoots() = %+v", plan.MemberRoots())
 	}
 }
 
@@ -154,14 +155,14 @@ func TestPlanWorkspace_OptOutRecordsExclusion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanWorkspace: %v", err)
 	}
-	if len(plan.Roots) != 1 || len(plan.Submodules()) != 0 {
+	if len(plan.Roots) != 1 || len(plan.MemberRoots()) != 0 {
 		t.Fatalf("opt-out should leave a single root, got %+v", plan.Roots)
 	}
 	if len(plan.Skipped) != 1 || plan.Skipped[0].Path != "vendor/lib" ||
-		plan.Skipped[0].Reason != SkipReasonExcluded {
+		plan.Skipped[0].Kind != RootKindSubmodule || plan.Skipped[0].Reason != SkipReasonExcluded {
 		t.Fatalf("expected vendor/lib recorded as excluded, got %+v", plan.Skipped)
 	}
-	if got := plan.Summary(); !strings.Contains(got, "vendor/lib: SKIPPED") {
+	if got := plan.Summary(); !strings.Contains(got, "vendor/lib (submodule): SKIPPED") {
 		t.Errorf("Summary() = %q, want it to name the skipped submodule", got)
 	}
 }
@@ -175,9 +176,9 @@ func TestPlanWorkspace_UninitializedSubmoduleIsSkippedWithReason(t *testing.T) {
 	clone := filepath.Join(base, "clone")
 	runGitFixture(t, base, "clone", "--quiet", filepath.ToSlash(super), clone)
 
-	subs, err := DiscoverSubmodules(clone)
+	subs, err := DiscoverMemberRepos(clone)
 	if err != nil {
-		t.Fatalf("DiscoverSubmodules: %v", err)
+		t.Fatalf("DiscoverMemberRepos: %v", err)
 	}
 	if len(subs) != 1 || subs[0].Initialized {
 		t.Fatalf("expected one uninitialized submodule, got %+v", subs)
@@ -207,7 +208,7 @@ func TestPlanWorkspace_NoSubmodulesIsUnchanged(t *testing.T) {
 	if len(plan.Roots) != 1 || plan.Roots[0].Path != "." || plan.Roots[0].Files != 1 {
 		t.Fatalf("unexpected plan for a plain repo: %+v", plan)
 	}
-	if plan.Summary() != ".: 1 files" {
+	if plan.Summary() != ". (superproject): 1 files" {
 		t.Errorf("Summary() = %q", plan.Summary())
 	}
 }
@@ -238,14 +239,14 @@ func TestPlanWorkspace_UnreadableSubmoduleIsSkippedWithReason(t *testing.T) {
 	}
 }
 
-// TestDiscoverSubmodules_UnreadableNestedCheckout: discovery still reports a
+// TestDiscoverMemberRepos_UnreadableNestedCheckout: discovery still reports a
 // gitlink whose own index cannot be read — the parent has to know it exists.
-func TestDiscoverSubmodules_UnreadableNestedCheckout(t *testing.T) {
+func TestDiscoverMemberRepos_UnreadableNestedCheckout(t *testing.T) {
 	super := breakSubmoduleCheckout(t)
 
-	subs, err := DiscoverSubmodules(super)
+	subs, err := DiscoverMemberRepos(super)
 	if err != nil {
-		t.Fatalf("DiscoverSubmodules: %v", err)
+		t.Fatalf("DiscoverMemberRepos: %v", err)
 	}
 	if len(subs) != 1 || subs[0].Path != "vendor/lib" || !subs[0].Initialized {
 		t.Fatalf("expected the broken submodule to still be reported, got %+v", subs)
@@ -261,12 +262,12 @@ func breakSubmoduleCheckout(t *testing.T) string {
 	return super
 }
 
-// TestDiscoverSubmodules_StagedGitlinkIsFound is why the index — not HEAD's
+// TestDiscoverMemberRepos_StagedGitlinkIsFound is why the index — not HEAD's
 // tree and not .gitmodules — is the ground truth. A gitlink that is STAGED but
 // not yet committed, and one whose .gitmodules entry was lost, are both real
 // states after a partial merge, and both are roots whose files a plain
 // enumeration silently skips.
-func TestDiscoverSubmodules_StagedGitlinkIsFound(t *testing.T) {
+func TestDiscoverMemberRepos_StagedGitlinkIsFound(t *testing.T) {
 	requireGit(t)
 	base := t.TempDir()
 	child := initRepo(t, filepath.Join(base, "child"), map[string]string{"c.go": "package c\n"})
@@ -276,9 +277,9 @@ func TestDiscoverSubmodules_StagedGitlinkIsFound(t *testing.T) {
 	runGitFixture(t, super, "submodule", "add", "--quiet", filepath.ToSlash(child), "vendor/child")
 	runGitFixture(t, super, "rm", "--quiet", "--cached", ".gitmodules")
 
-	subs, err := DiscoverSubmodules(super)
+	subs, err := DiscoverMemberRepos(super)
 	if err != nil {
-		t.Fatalf("DiscoverSubmodules: %v", err)
+		t.Fatalf("DiscoverMemberRepos: %v", err)
 	}
 	if len(subs) != 1 || subs[0].Path != "vendor/child" || !subs[0].Initialized {
 		t.Fatalf("a staged, .gitmodules-less gitlink must still be discovered, got %+v", subs)
@@ -341,24 +342,24 @@ func TestEnumerateTrackedFiles_UnreadableSubmoduleFails(t *testing.T) {
 	}
 }
 
-// TestSubmoduleInitialized covers both arms of the checkout probe.
-func TestSubmoduleInitialized(t *testing.T) {
+// TestRepoCheckedOut covers both arms of the checkout probe.
+func TestRepoCheckedOut(t *testing.T) {
 	dir := t.TempDir()
-	if submoduleInitialized(dir) {
+	if repoCheckedOut(dir) {
 		t.Error("a directory with no .git must read as uninitialized")
 	}
 	writeFiles(t, dir, map[string]string{".git": "gitdir: ../.git/modules/lib\n"})
-	if !submoduleInitialized(dir) {
+	if !repoCheckedOut(dir) {
 		t.Error("a .git worktree pointer must read as initialized")
 	}
 }
 
-// TestDiscoverSubmodules_DepthBound proves the recursion bound terminates the
+// TestDiscoverMemberRepos_DepthBound proves the recursion bound terminates the
 // walk rather than following an unbounded chain.
-func TestDiscoverSubmodules_DepthBound(t *testing.T) {
+func TestDiscoverMemberRepos_DepthBound(t *testing.T) {
 	requireGit(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "r"), map[string]string{"a.go": "package a\n"})
-	subs, err := discoverSubmodules(repo, "", maxSubmoduleDepth)
+	subs, err := discoverMemberRepos(repo, "", maxSubmoduleDepth)
 	if err != nil || subs != nil {
 		t.Errorf("at the depth bound discovery must stop: subs=%+v err=%v", subs, err)
 	}
@@ -395,6 +396,238 @@ func TestContainedIn(t *testing.T) {
 				t.Errorf("containedIn(%q) = %v, want %v", tc.path, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestDiscoverMemberRepos_FindsNestedPlainRepositories is the maintainer
+// ruling in test form. A workspace whose members were CLONED rather than
+// submodule-added has nothing in the parent index pointing at them, so an
+// index-only enumeration indexes none of their code and still reports success.
+// Every layout below is built with go-git in process.
+func TestDiscoverMemberRepos_FindsNestedPlainRepositories(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) string
+		want  []MemberRepo
+	}{
+		{
+			name: "a nested checkout one level down is a member",
+			setup: func(t *testing.T) string {
+				root := plainRootFixture(t)
+				initRepoNative(t, filepath.Join(root, "app"), oneGoFile())
+				return root
+			},
+			want: []MemberRepo{{Path: "app", Kind: RootKindNestedRepo}},
+		},
+		{
+			name: "sibling members are all found, lexically ordered",
+			setup: func(t *testing.T) string {
+				root := plainRootFixture(t)
+				initRepoNative(t, filepath.Join(root, "members", "tools"), oneGoFile())
+				initRepoNative(t, filepath.Join(root, "members", "app"), oneGoFile())
+				return root
+			},
+			want: []MemberRepo{
+				{Path: "members/app", Kind: RootKindNestedRepo},
+				{Path: "members/tools", Kind: RootKindNestedRepo},
+			},
+		},
+		{
+			name: "a nested checkout inside a submodule is found through the submodule",
+			setup: func(t *testing.T) string {
+				root := plainRootFixture(t)
+				sub := initRepoNative(t, filepath.Join(root, "vendor", "lib"), oneGoFile())
+				addGitlinkEntry(t, root, "vendor/lib")
+				initRepoNative(t, filepath.Join(sub, "tools"), oneGoFile())
+				return root
+			},
+			want: []MemberRepo{
+				{Path: "vendor/lib", Kind: RootKindSubmodule},
+				{Path: "vendor/lib/tools", Kind: RootKindNestedRepo},
+			},
+		},
+		{
+			// A checked-out submodule is also a directory holding `.git`, so the
+			// walk finds it a second time. Gitlink identity wins: reporting it
+			// as a nested checkout would lose the fact that the parent tracks
+			// it, and reporting it twice would build and merge it twice.
+			name: "a gitlink that is also a checkout is reported once as a submodule",
+			setup: func(t *testing.T) string {
+				root := plainRootFixture(t)
+				initRepoNative(t, filepath.Join(root, "vendor", "lib"), oneGoFile())
+				addGitlinkEntry(t, root, "vendor/lib")
+				return root
+			},
+			want: []MemberRepo{{Path: "vendor/lib", Kind: RootKindSubmodule}},
+		},
+		{
+			name: "the walk stops at maxSubmoduleDepth levels below the root",
+			setup: func(t *testing.T) string {
+				root := plainRootFixture(t)
+				initRepoNative(t, chainPath(root, "a", maxSubmoduleDepth), oneGoFile())
+				initRepoNative(t, chainPath(root, "b", maxSubmoduleDepth+1), oneGoFile())
+				return root
+			},
+			want: []MemberRepo{{Path: chainSlashPath("a", maxSubmoduleDepth), Kind: RootKindNestedRepo}},
+		},
+		{
+			// WalkDir never follows symlinks, so a link aimed outside the
+			// checkout is an entry the walk steps over rather than a root it
+			// escapes into — and a build, a --repo argument, and an ATTACH
+			// target that would have pointed outside the workspace.
+			name: "a symlink to an outside repository is not a member",
+			setup: func(t *testing.T) string {
+				outside := initRepoNative(t, filepath.Join(t.TempDir(), "outside"), oneGoFile())
+				root := plainRootFixture(t)
+				if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+					t.Skipf("symlinks unavailable on this platform: %v", err)
+				}
+				return root
+			},
+			want: nil,
+		},
+		{
+			name: "an ordinary subdirectory is not a member",
+			setup: func(t *testing.T) string {
+				root := plainRootFixture(t)
+				writeFiles(t, root, map[string]string{"pkg/util/util.go": "package util\n"})
+				return root
+			},
+			want: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertMembers(t, tc.setup(t), tc.want)
+		})
+	}
+}
+
+// assertMembers discovers root's members and compares them to want by path and
+// kind. Every fixture member is checked out, so Initialized must always hold.
+func assertMembers(t *testing.T, root string, want []MemberRepo) {
+	t.Helper()
+	got, err := DiscoverMemberRepos(root)
+	if err != nil {
+		t.Fatalf("DiscoverMemberRepos: %v", err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("members = %+v, want %+v", got, want)
+	}
+	for i, w := range want {
+		if got[i].Path != w.Path || got[i].Kind != w.Kind || !got[i].Initialized {
+			t.Errorf("member %d = %+v, want path %q kind %q initialized", i, got[i], w.Path, w.Kind)
+		}
+	}
+}
+
+// TestPlanWorkspace_NestedMembersBecomeIndexedRoots is the acceptance case: a
+// workspace of cloned members plans every one of them as an indexed root, with
+// per-root counts and the same path-derived scope a submodule gets.
+func TestPlanWorkspace_NestedMembersBecomeIndexedRoots(t *testing.T) {
+	root := nestedWorkspaceFixture(t)
+
+	plan, err := PlanWorkspace(root, true)
+	if err != nil {
+		t.Fatalf("PlanWorkspace: %v", err)
+	}
+	want := []WorkspaceRoot{
+		{Path: ".", Kind: RootKindSuperproject, Files: 3},
+		{Path: "members/app", Kind: RootKindNestedRepo, Scope: "members/app", Files: 2},
+		{Path: "members/tools", Kind: RootKindNestedRepo, Scope: "members/tools", Files: 1},
+		{Path: "vendor/lib", Kind: RootKindSubmodule, Scope: "vendor/lib", Files: 3},
+	}
+	if len(plan.Roots) != len(want) {
+		t.Fatalf("roots = %+v, want every member indexed: %+v", plan.Roots, want)
+	}
+	for i, w := range want {
+		got := plan.Roots[i]
+		if got.Path != w.Path || got.Kind != w.Kind || got.Scope != w.Scope || got.Files != w.Files {
+			t.Errorf("root %d = %+v, want %+v", i, got, w)
+		}
+	}
+	if len(plan.Skipped) != 0 {
+		t.Errorf("nothing should be skipped, got %+v", plan.Skipped)
+	}
+	// The blindness number keeps its meaning: a root-only enumeration still
+	// sees only what the parent index holds — two files and one gitlink, not
+	// one line of the members' source.
+	if plan.RootOnlyFiles != 3 || plan.Files() != 9 {
+		t.Errorf("RootOnlyFiles=%d Files=%d, want 3 and 9", plan.RootOnlyFiles, plan.Files())
+	}
+	for _, want := range []string{"members/app (nested-repo): 2 files", "vendor/lib (submodule): 3 files"} {
+		if got := plan.Summary(); !strings.Contains(got, want) {
+			t.Errorf("Summary() = %q, must name %q", got, want)
+		}
+	}
+}
+
+// TestPlanWorkspace_OptOutExcludesNestedMembersToo: --no-recurse-submodules is
+// named for submodules but declares the whole workspace out of scope, so a
+// nested member is excluded too — and says so in its own words, since an
+// operator cannot act on a flag that appears not to apply to it.
+func TestPlanWorkspace_OptOutExcludesNestedMembersToo(t *testing.T) {
+	root := nestedWorkspaceFixture(t)
+
+	plan, err := PlanWorkspace(root, false)
+	if err != nil {
+		t.Fatalf("PlanWorkspace: %v", err)
+	}
+	if len(plan.Roots) != 1 || plan.Roots[0].Path != "." {
+		t.Fatalf("opt-out should leave the workspace root alone, got %+v", plan.Roots)
+	}
+	want := []SkippedRoot{
+		{Path: "members/app", Kind: RootKindNestedRepo, Reason: SkipReasonNestedExcluded},
+		{Path: "members/tools", Kind: RootKindNestedRepo, Reason: SkipReasonNestedExcluded},
+		{Path: "vendor/lib", Kind: RootKindSubmodule, Reason: SkipReasonExcluded},
+	}
+	if len(plan.Skipped) != len(want) {
+		t.Fatalf("skipped = %+v, want every member excluded: %+v", plan.Skipped, want)
+	}
+	for i, w := range want {
+		if plan.Skipped[i] != w {
+			t.Errorf("skipped %d = %+v, want %+v", i, plan.Skipped[i], w)
+		}
+	}
+}
+
+// TestPlanWorkspace_UnreadableNestedRepoIsSkippedWithReason: a nested member
+// whose .git is not a usable pointer is still discovered — the operator has to
+// know the directory is a repository — and is recorded as skipped with the
+// underlying failure rather than indexed as an empty root.
+func TestPlanWorkspace_UnreadableNestedRepoIsSkippedWithReason(t *testing.T) {
+	root := plainRootFixture(t)
+	writeFiles(t, filepath.Join(root, "members", "broken"), map[string]string{
+		".git": "not a git pointer\n",
+		"a.go": "package a\n",
+	})
+
+	members, err := DiscoverMemberRepos(root)
+	if err != nil {
+		t.Fatalf("DiscoverMemberRepos: %v", err)
+	}
+	if len(members) != 1 || members[0].Path != "members/broken" || members[0].Kind != RootKindNestedRepo {
+		t.Fatalf("members = %+v, want the broken nested repository reported", members)
+	}
+	plan, err := PlanWorkspace(root, true)
+	if err != nil {
+		t.Fatalf("PlanWorkspace: %v", err)
+	}
+	if len(plan.Roots) != 1 {
+		t.Fatalf("an unreadable member must not become a root: %+v", plan.Roots)
+	}
+	if len(plan.Skipped) != 1 || plan.Skipped[0].Kind != RootKindNestedRepo ||
+		!strings.Contains(plan.Skipped[0].Reason, "enumeration failed") {
+		t.Fatalf("expected an enumeration-failure reason, got %+v", plan.Skipped)
+	}
+}
+
+// TestNestedRepoPaths_UnwalkableTreeReportsNothing: a working tree that cannot
+// be read yields no nested members, rather than dereferencing the nil
+// directory entry WalkDir hands back for a root it could not stat.
+func TestNestedRepoPaths_UnwalkableTreeReportsNothing(t *testing.T) {
+	if got := nestedRepoPaths(filepath.Join(t.TempDir(), "gone"), nil); got != nil {
+		t.Errorf("nestedRepoPaths over a missing tree = %v, want nothing", got)
 	}
 }
 

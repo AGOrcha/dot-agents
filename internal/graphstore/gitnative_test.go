@@ -318,8 +318,8 @@ func TestReadIndex_CorruptIndexIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := DiscoverSubmodules(repo); err == nil || !strings.Contains(err.Error(), "read git index") {
-		t.Errorf("DiscoverSubmodules over a corrupt index = %v, want a read-index error", err)
+	if _, err := DiscoverMemberRepos(repo); err == nil || !strings.Contains(err.Error(), "read git index") {
+		t.Errorf("DiscoverMemberRepos over a corrupt index = %v, want a read-index error", err)
 	}
 	if _, err := EnumerateTrackedFiles(repo, false); err == nil || !strings.Contains(err.Error(), "read git index") {
 		t.Errorf("EnumerateTrackedFiles over a corrupt index = %v, want a read-index error", err)

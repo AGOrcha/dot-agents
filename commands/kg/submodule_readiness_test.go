@@ -239,9 +239,12 @@ func TestWarnIncompleteWorkspace(t *testing.T) {
 			"multi-root",
 			&graphstore.CRGStatus{
 				State: graphstore.CRGReadinessReady,
-				Roots: []graphstore.RootStatus{{Path: "."}, {Path: "vendor/lib"}},
+				Roots: []graphstore.RootStatus{
+					{Path: ".", Kind: graphstore.RootKindSuperproject},
+					{Path: "vendor/lib", Kind: graphstore.RootKindSubmodule},
+				},
 			},
-			"incremental update covers the superproject only",
+			"incremental update covers the workspace root only",
 		},
 		{"single root", &graphstore.CRGStatus{State: graphstore.CRGReadinessReady}, ""},
 	}
@@ -261,12 +264,16 @@ func TestPrintRootBreakdown(t *testing.T) {
 	}
 	out = captureStdout(t, func() {
 		printRootBreakdown([]graphstore.RootStatus{
-			{Path: ".", Nodes: 5946, Files: 885, Indexed: true},
-			{Path: "vendor/lib", Note: graphstore.SkipReasonUninitialized},
+			{Path: ".", Kind: graphstore.RootKindSuperproject, Nodes: 5946, Files: 885, Indexed: true},
+			{Path: "vendor/lib", Kind: graphstore.RootKindSubmodule, Note: graphstore.SkipReasonUninitialized},
+			{Path: "members/app", Kind: graphstore.RootKindNestedRepo, Nodes: 12, Files: 3, Indexed: true},
 		})
 	})
 	text := string(out)
-	for _, want := range []string{"5946 nodes, 885 files", "vendor/lib", "NOT INDEXED", "git submodule update"} {
+	for _, want := range []string{
+		"5946 nodes, 885 files", "vendor/lib (submodule)", "NOT INDEXED", "git submodule update",
+		"members/app (nested-repo)", "12 nodes, 3 files",
+	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("breakdown must contain %q, got:\n%s", want, text)
 		}

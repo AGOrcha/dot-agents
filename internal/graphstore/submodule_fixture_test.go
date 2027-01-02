@@ -1,18 +1,29 @@
 package graphstore
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/object"
 	"golang.org/x/sys/execabs"
 )
 
-// This file builds REAL git fixtures — an actual superproject with an actual
-// `git submodule add`ed child — because the defect under test is entirely
-// about what git's own enumeration does with a gitlink. A mocked repository
-// layout would reproduce the fix and not the bug.
+// This file builds REAL git fixtures two ways, and the split is deliberate.
+//
+// The gitlink fixtures run `git submodule add` through the CLI because the
+// original defect is entirely about what git's own enumeration does with a
+// gitlink; a mocked layout would reproduce the fix and not the bug.
+//
+// The nested-member fixtures are built with go-git IN PROCESS instead. A plain
+// nested checkout is just a repository inside another repository's working
+// tree — no gitlink, no .gitmodules, nothing for the CLI to add — so there is
+// nothing the subprocess would prove, and an in-process fixture cannot be
+// skipped on a machine with no git binary.
 
 // requireGit skips the test when git is unavailable.
 func requireGit(t *testing.T) {
@@ -104,4 +115,104 @@ func superprojectFixture(t *testing.T) string {
 	})
 	addSubmodule(t, super, sub, "vendor/lib")
 	return super
+}
+
+// initRepoNative creates a git repository at dir holding files, with one
+// commit, entirely in process. Nothing here needs the git binary, which is why
+// every nested-member fixture uses it.
+func initRepoNative(t *testing.T, dir string, files map[string]string) string {
+	t.Helper()
+	repo, err := git.PlainInit(dir, false)
+	if err != nil {
+		t.Fatalf("init %s: %v", dir, err)
+	}
+	worktree, err := repo.Worktree()
+	if err != nil {
+		t.Fatalf("worktree %s: %v", dir, err)
+	}
+	writeFiles(t, dir, files)
+	for name := range files {
+		if _, addErr := worktree.Add(name); addErr != nil {
+			t.Fatalf("add %s in %s: %v", name, dir, addErr)
+		}
+	}
+	signature := &object.Signature{Name: "Fixture", Email: "fixture@example.test", When: time.Unix(0, 0).UTC()}
+	if _, err := worktree.Commit("fixture", &git.CommitOptions{Author: signature}); err != nil {
+		t.Fatalf("commit %s: %v", dir, err)
+	}
+	return dir
+}
+
+// addGitlinkEntry stages path as a gitlink in repoRoot's index — what `git
+// submodule add` leaves behind once the clone is done: the parent tracks the
+// member's commit and none of its files. Appending to the existing index
+// (rather than replacing it) keeps the parent's own tracked files intact.
+func addGitlinkEntry(t *testing.T, repoRoot, path string) {
+	t.Helper()
+	repo, err := git.PlainOpen(repoRoot)
+	if err != nil {
+		t.Fatalf("open %s: %v", repoRoot, err)
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		t.Fatalf("read index %s: %v", repoRoot, err)
+	}
+	idx.Entries = append(idx.Entries, gitlinkEntry(path, 0))
+	if err := repo.Storer.SetIndex(idx); err != nil {
+		t.Fatalf("write index %s: %v", repoRoot, err)
+	}
+}
+
+// nestedWorkspaceFixture builds the workspace this change exists for: a root
+// repository whose members were CLONED rather than submodule-added, so two of
+// them are plain nested checkouts the parent index has never heard of, beside
+// one the parent does track as a gitlink.
+//
+// A root-only enumeration sees 3 index entries (two files and the gitlink) and
+// none of the 6 files the three members hold between them.
+func nestedWorkspaceFixture(t *testing.T) string {
+	t.Helper()
+	root := initRepoNative(t, filepath.Join(t.TempDir(), "workspace"), map[string]string{
+		"main.go":   "package main\n",
+		"README.md": "fixture\n",
+	})
+	initRepoNative(t, filepath.Join(root, "members", "app"), map[string]string{
+		"app.go":        "package app\n",
+		"internal/y.go": "package internal\n",
+	})
+	initRepoNative(t, filepath.Join(root, "members", "tools"), map[string]string{
+		"tools.go": "package tools\n",
+	})
+	initRepoNative(t, filepath.Join(root, "vendor", "lib"), map[string]string{
+		"lib.go":        "package lib\n",
+		"widget.go":     "package lib\n",
+		"internal/x.go": "package internal\n",
+	})
+	addGitlinkEntry(t, root, "vendor/lib")
+	return root
+}
+
+// plainRootFixture is a workspace root with one tracked file and no members —
+// the starting point every nested-member layout builds on.
+func plainRootFixture(t *testing.T) string {
+	t.Helper()
+	return initRepoNative(t, filepath.Join(t.TempDir(), "root"), map[string]string{"main.go": "package main\n"})
+}
+
+// oneGoFile is the minimal tracked content a fixture repository needs.
+func oneGoFile() map[string]string { return map[string]string{"a.go": "package a\n"} }
+
+// chainSlashPath spells a prefix1/prefix2/… directory chain of the given depth
+// the way discovery reports it, and chainPath is the same chain under root as
+// an OS path. They exist to place a repository at an exact depth below a root.
+func chainSlashPath(prefix string, levels int) string {
+	parts := make([]string, 0, levels)
+	for i := 1; i <= levels; i++ {
+		parts = append(parts, fmt.Sprintf("%s%d", prefix, i))
+	}
+	return strings.Join(parts, "/")
+}
+
+func chainPath(root, prefix string, levels int) string {
+	return filepath.Join(root, filepath.FromSlash(chainSlashPath(prefix, levels)))
 }

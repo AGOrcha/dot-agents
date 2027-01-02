@@ -13,12 +13,14 @@ func TestCoverageRoundTrip(t *testing.T) {
 	repo := t.TempDir()
 	plan := WorkspacePlan{
 		Roots: []WorkspaceRoot{
-			{Path: "."},
-			{Path: "vendor/lib"},
+			{Path: ".", Kind: RootKindSuperproject},
+			{Path: "vendor/lib", Kind: RootKindSubmodule},
+			{Path: "members/app", Kind: RootKindNestedRepo},
 		},
 		Skipped: []SkippedRoot{
-			{Path: "vendor/excluded", Reason: SkipReasonExcluded},
-			{Path: "vendor/uninit", Reason: SkipReasonUninitialized},
+			{Path: "vendor/excluded", Kind: RootKindSubmodule, Reason: SkipReasonExcluded},
+			{Path: "members/excluded", Kind: RootKindNestedRepo, Reason: SkipReasonNestedExcluded},
+			{Path: "vendor/uninit", Kind: RootKindSubmodule, Reason: SkipReasonUninitialized},
 		},
 	}
 	if err := writeCoverage(repo, plan); err != nil {
@@ -26,11 +28,18 @@ func TestCoverageRoundTrip(t *testing.T) {
 	}
 
 	got := readCoverage(repo)
-	if !got.indexed("vendor/lib") {
-		t.Error("an indexed submodule must be recorded")
+	for _, indexed := range []string{"vendor/lib", "members/app"} {
+		if !got.indexed(indexed) {
+			t.Errorf("an indexed member (%s) must be recorded", indexed)
+		}
 	}
-	if !got.excluded("vendor/excluded") {
-		t.Error("an excluded submodule must be recorded")
+	// Both kinds of exclusion are an operator's declared scope, and the
+	// nested one is spelled differently — readiness must still read it back
+	// as excluded rather than as a root the build forgot.
+	for _, excluded := range []string{"vendor/excluded", "members/excluded"} {
+		if !got.excluded(excluded) {
+			t.Errorf("an excluded member (%s) must be recorded", excluded)
+		}
 	}
 	// An uninitialized root is neither indexed nor excluded: it is missing, and
 	// readiness must keep saying so.

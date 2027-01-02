@@ -185,11 +185,12 @@ type BuildOptions struct {
 	SkipFlows bool
 	// SkipPostprocess skips all post-processing (raw parse only).
 	SkipPostprocess bool
-	// NoRecurseSubmodules opts out of indexing the repository's submodules.
-	// The default (false) recurses: a superproject build that ignored its
-	// submodules would index a fraction of the workspace and still report
-	// success. Opting out does not hide the submodules — they are reported as
-	// explicitly excluded in the build summary and the readiness status.
+	// NoRecurseSubmodules opts out of indexing the repository's member
+	// repositories — gitlink submodules and plain nested checkouts alike. The
+	// default (false) recurses: a workspace build that ignored its members
+	// would index a fraction of the code and still report success. Opting out
+	// does not hide them — every member is reported as explicitly excluded in
+	// the build summary and the readiness status.
 	NoRecurseSubmodules bool
 }
 
@@ -201,15 +202,15 @@ type CRGOperationReport struct {
 	ChangedFiles []string   `json:"changed_files,omitempty"`
 	Status       *CRGStatus `json:"status,omitempty"`
 	RawOutput    string     `json:"raw_output,omitempty"`
-	// Workspace is the resolved set of indexed roots and skipped submodules.
+	// Workspace is the resolved set of indexed roots and skipped members.
 	// It is present whenever the repository could be enumerated, so a caller
 	// can always see what the reported counts actually cover.
 	Workspace *WorkspacePlan `json:"workspace,omitempty"`
-	// Merged reports the rows folded in from submodule graphs.
+	// Merged reports the rows folded in from member-repository graphs.
 	Merged *MergeStats `json:"merged,omitempty"`
 	// EnumerationError is set when the repository could not be enumerated at
 	// all (not a git checkout, git unavailable). The build still ran over the
-	// given root, but nothing can be said about submodules — which is a fact
+	// given root, but nothing can be said about its members — which is a fact
 	// the caller has to see rather than infer from a missing Workspace.
 	EnumerationError string `json:"enumeration_error,omitempty"`
 }
@@ -278,21 +279,21 @@ func postprocessArgs(root string, opts PostprocessOptions) []string {
 
 // BuildReport triggers a full graph rebuild and returns a structured summary.
 //
-// In a superproject the build is workspace-wide: the root and every
-// initialized submodule are built, the submodule graphs are merged into the
-// root graph under a per-repository scope, and postprocess runs once over the
+// In a workspace the build is workspace-wide: the root and every initialized
+// member repository are built, the member graphs are merged into the root
+// graph under a per-repository scope, and postprocess runs once over the
 // merged result. Postprocess is deliberately deferred to the end — merging
 // base rows after a postprocess pass would leave the FTS index, flows, and
 // communities describing only the root repository while the graph "looked"
 // complete.
 func (b *CRGBridge) BuildReport(opts BuildOptions) (*CRGOperationReport, error) {
 	plan, planErr := PlanWorkspace(b.RepoRoot, !opts.NoRecurseSubmodules)
-	subRoots := plan.Submodules()
+	memberRoots := plan.MemberRoots()
 
-	// Root build. When submodule graphs still have to be merged in, defer
+	// Root build. When member graphs still have to be merged in, defer
 	// postprocess until after the merge rather than running it twice.
 	rootOpts := opts
-	if len(subRoots) > 0 {
+	if len(memberRoots) > 0 {
 		rootOpts.SkipPostprocess = true
 	}
 	out, err := b.activeRunner().buildRoot(b.RepoRoot, rootOpts)
@@ -300,7 +301,7 @@ func (b *CRGBridge) BuildReport(opts BuildOptions) (*CRGOperationReport, error) 
 		return nil, classifyCRGRunError("build", err, out)
 	}
 
-	merged, mergeErr := b.buildAndMergeSubmodules(subRoots, opts)
+	merged, mergeErr := b.buildAndMergeMembers(memberRoots, opts)
 	if mergeErr != nil {
 		return nil, mergeErr
 	}
@@ -339,17 +340,17 @@ func (b *CRGBridge) BuildReport(opts BuildOptions) (*CRGOperationReport, error) 
 // of work to redo.
 const mergeWriteDSN = "?_pragma=busy_timeout(5000)"
 
-// mergeSubmoduleGraph folds one submodule's graph into the superproject graph
-// on a connection of its own. A fresh handle per submodule keeps a failed
+// mergeMemberGraph folds one member repository's graph into the workspace
+// graph on a connection of its own. A fresh handle per member keeps a failed
 // merge (a rolled-back transaction, an undone ATTACH) from reaching the next
-// one, so a failure is always attributed to the submodule that caused it.
-func (b *CRGBridge) mergeSubmoduleGraph(sub WorkspaceRoot) (MergeStats, error) {
+// one, so a failure is always attributed to the member that caused it.
+func (b *CRGBridge) mergeMemberGraph(member WorkspaceRoot) (MergeStats, error) {
 	db, err := sql.Open("sqlite", CRGDBPath(b.RepoRoot)+mergeWriteDSN)
 	if err != nil {
-		return MergeStats{}, fmt.Errorf("open superproject graph: %w", err)
+		return MergeStats{}, fmt.Errorf("open workspace graph: %w", err)
 	}
 	defer db.Close()
-	return MergeGraphDB(db, CRGDBPath(sub.AbsPath), sub.Scope)
+	return MergeGraphDB(db, CRGDBPath(member.AbsPath), member.Scope)
 }
 
 // applyWorkspace attaches the resolved root plan, or — when the repository
@@ -406,27 +407,27 @@ func (r *CRGOperationReport) appendRootsLine() {
 	}
 }
 
-// buildAndMergeSubmodules builds each submodule root, merges its graph into
-// the superproject graph under the submodule's scope, and then runs the single
+// buildAndMergeMembers builds each member-repository root, merges its graph
+// into the workspace graph under the member's scope, and then runs the single
 // postprocess pass that rebuilds derived state over the merged rows. It
 // returns nil stats when there is nothing to merge.
-func (b *CRGBridge) buildAndMergeSubmodules(subRoots []WorkspaceRoot, opts BuildOptions) (*MergeStats, error) {
-	if len(subRoots) == 0 {
+func (b *CRGBridge) buildAndMergeMembers(memberRoots []WorkspaceRoot, opts BuildOptions) (*MergeStats, error) {
+	if len(memberRoots) == 0 {
 		return nil, nil
 	}
-	// Submodule graphs are merged before any derived state is computed, so
-	// each submodule build skips its own postprocess: the only postprocess
-	// that matters runs over the merged superproject graph below.
-	subOpts := BuildOptions{SkipFlows: opts.SkipFlows, SkipPostprocess: true}
+	// Member graphs are merged before any derived state is computed, so each
+	// member build skips its own postprocess: the only postprocess that
+	// matters runs over the merged workspace graph below.
+	memberOpts := BuildOptions{SkipFlows: opts.SkipFlows, SkipPostprocess: true}
 	merged := &MergeStats{}
-	for _, sub := range subRoots {
-		out, buildErr := b.activeRunner().buildRoot(sub.AbsPath, subOpts)
+	for _, member := range memberRoots {
+		out, buildErr := b.activeRunner().buildRoot(member.AbsPath, memberOpts)
 		if buildErr != nil {
-			return nil, classifyCRGRunError("build "+sub.Path, buildErr, out)
+			return nil, classifyCRGRunError("build "+member.Path, buildErr, out)
 		}
-		stats, mergeErr := b.mergeSubmoduleGraph(sub)
+		stats, mergeErr := b.mergeMemberGraph(member)
 		if mergeErr != nil {
-			return nil, fmt.Errorf("merge submodule %s: %w", sub.Path, mergeErr)
+			return nil, fmt.Errorf("merge %s %s: %w", member.Kind, member.Path, mergeErr)
 		}
 		merged.Nodes += stats.Nodes
 		merged.Edges += stats.Edges
@@ -541,18 +542,21 @@ type CRGStatus struct {
 	State       string `json:"state"`
 	Ready       bool   `json:"ready"`
 	Message     string `json:"message,omitempty"`
-	// Roots breaks the counts down per indexed repository — the superproject
-	// first, then every submodule detected in the checkout. It is populated
-	// only for superprojects; a plain repository has a single implicit root
-	// and omits it.
+	// Roots breaks the counts down per indexed repository — the workspace root
+	// first, then every member repository detected in the checkout. It is
+	// populated only for workspaces; a repository with no members has a single
+	// implicit root and omits it.
 	Roots []RootStatus `json:"roots,omitempty"`
 }
 
 // RootStatus is one repository's contribution to the graph.
 type RootStatus struct {
-	// Path is the root's path relative to the superproject ("." for the
-	// superproject itself).
+	// Path is the root's path relative to the workspace root ("." for the
+	// workspace root itself).
 	Path string `json:"path"`
+	// Kind names what this root is, so an operator reading the breakdown can
+	// tell a gitlink submodule from a plain nested checkout.
+	Kind RootKind `json:"kind"`
 	// Nodes and Files are the rows in the graph attributed to this root.
 	Nodes int `json:"nodes"`
 	Files int `json:"files"`
@@ -563,35 +567,36 @@ type RootStatus struct {
 	Note string `json:"note,omitempty"`
 }
 
-// applyWorkspaceReadiness attributes the graph's rows to the superproject and
-// each submodule, and downgrades readiness when a submodule exists in the
-// checkout but contributed nothing.
+// applyWorkspaceReadiness attributes the graph's rows to the workspace root
+// and each member repository, and downgrades readiness when a member exists
+// in the checkout but contributed nothing.
 //
 // This is the honest-readiness rule: a build that indexed 2 of 885 files
-// because it never descended into the submodules must not report READY. When
-// git cannot enumerate (not a repo, git unavailable) or the repo has no
-// submodules, the status is left exactly as the single-repo path produced it.
+// because it never descended into the members must not report READY. When git
+// cannot enumerate (not a repo, git unavailable) or the repository has no
+// members, the status is left exactly as the single-repo path produced it.
 func (b *CRGBridge) applyWorkspaceReadiness(status *CRGStatus, db *sql.DB) {
-	subs, err := DiscoverSubmodules(b.RepoRoot)
-	if err != nil || len(subs) == 0 {
+	members, err := DiscoverMemberRepos(b.RepoRoot)
+	if err != nil || len(members) == 0 {
 		return
 	}
-	counts, err := countRootRows(db, b.RepoRoot, subs)
+	counts, err := countRootRows(db, b.RepoRoot, members)
 	if err != nil {
 		return
 	}
 	coverage := readCoverage(b.RepoRoot)
 	roots := []RootStatus{{
 		Path:    ".",
+		Kind:    RootKindSuperproject,
 		Nodes:   counts[superprojectRoot].Nodes,
 		Files:   counts[superprojectRoot].Files,
 		Indexed: counts[superprojectRoot].Nodes > 0,
 	}}
 	var missing []string
-	for _, sub := range subs {
-		root := rootStatusFor(sub, counts[sub.Path], coverage)
-		if !root.Indexed && !coverage.excluded(sub.Path) {
-			missing = append(missing, sub.Path)
+	for _, member := range members {
+		root := rootStatusFor(member, counts[member.Path], coverage)
+		if !root.Indexed && !coverage.excluded(member.Path) {
+			missing = append(missing, fmt.Sprintf("%s (%s)", member.Path, member.Kind))
 		}
 		roots = append(roots, root)
 	}
@@ -601,30 +606,34 @@ func (b *CRGBridge) applyWorkspaceReadiness(status *CRGStatus, db *sql.DB) {
 	}
 	status.Ready = false
 	status.State = CRGReadinessIncomplete
-	status.Message = fmt.Sprintf("submodules detected but not indexed: %s — initialize them and rerun 'da kg build', "+
-		"or rebuild with --no-recurse-submodules to declare them out of scope; until then, queries against these "+
-		"paths return nothing", strings.Join(missing, ", "))
+	status.Message = fmt.Sprintf("member repositories detected but not indexed: %s — check them out "+
+		"(uninitialized submodules: 'git submodule update --init --recursive') and rerun 'da kg build', "+
+		"or rebuild with --no-recurse-submodules to declare them out of scope; until then, queries against "+
+		"these paths return nothing", strings.Join(missing, ", "))
 }
 
-// rootStatusFor renders one submodule's row attribution, explaining an empty
-// root in terms the operator can act on.
+// rootStatusFor renders one member repository's row attribution, explaining an
+// empty root in terms the operator can act on.
 //
 // A root the last build deliberately covered is reported as indexed even at
 // zero rows: the build looked and found no symbols (a docs-only or
-// unsupported-language submodule), which is a complete answer, not a missing
-// one. A root the last build was told to exclude is reported as excluded. Only
-// a root that is genuinely absent counts as missing.
-func rootStatusFor(sub Submodule, count rootCount, coverage buildCoverage) RootStatus {
-	root := RootStatus{Path: sub.Path, Nodes: count.Nodes, Files: count.Files, Indexed: count.Nodes > 0}
+// unsupported-language member), which is a complete answer, not a missing one.
+// A root the last build was told to exclude is reported as excluded. Only a
+// root that is genuinely absent counts as missing.
+func rootStatusFor(member MemberRepo, count rootCount, coverage buildCoverage) RootStatus {
+	root := RootStatus{
+		Path: member.Path, Kind: member.Kind,
+		Nodes: count.Nodes, Files: count.Files, Indexed: count.Nodes > 0,
+	}
 	switch {
 	case root.Indexed:
 		return root
-	case coverage.excluded(sub.Path):
+	case coverage.excluded(member.Path):
 		root.Note = "excluded from the last build (--no-recurse-submodules)"
-	case coverage.indexed(sub.Path):
+	case coverage.indexed(member.Path):
 		root.Indexed = true
-		root.Note = "indexed; no symbols found in this submodule"
-	case !sub.Initialized:
+		root.Note = "indexed; no symbols found in this repository"
+	case !member.Initialized:
 		root.Note = SkipReasonUninitialized
 	default:
 		root.Note = "present in the checkout but absent from the graph"
@@ -632,8 +641,8 @@ func rootStatusFor(sub Submodule, count rootCount, coverage buildCoverage) RootS
 	return root
 }
 
-// superprojectRoot is the key rootCount uses for rows belonging to no
-// submodule — the superproject's own code.
+// superprojectRoot is the key rootCount uses for rows belonging to no member
+// repository — the workspace root's own code.
 const superprojectRoot = "."
 
 // rootCount is one root's share of the graph.
@@ -645,20 +654,20 @@ type rootCount struct {
 // countRootRows attributes every node row to exactly one root in a single
 // pass.
 //
-// Exclusivity is what makes nested submodules add up: `a/b`'s rows also sit
-// under `a`'s path prefix, so counting each root independently would count
-// them twice and could drive the superproject's share negative. The CASE arms
-// are emitted deepest-path-first and SQLite takes the first that matches, so
-// each row lands in its innermost root and the superproject keeps exactly what
-// no submodule claimed.
+// Exclusivity is what makes nested members add up: `a/b`'s rows also sit under
+// `a`'s path prefix, so counting each root independently would count them
+// twice and could drive the workspace root's share negative. The CASE arms are
+// emitted deepest-path-first and SQLite takes the first that matches, so each
+// row lands in its innermost root and the workspace root keeps exactly what no
+// member claimed.
 //
 // Rows are matched by the scope prefix the merge stamps onto qualified names,
-// and by file path (absolute or superproject-relative). Path comparison is
+// and by file path (absolute or workspace-root-relative). Path comparison is
 // done on a slash-normalized copy so a graph written with either separator
 // style — CRG on Windows, or an external aggregator — attributes the same.
-func countRootRows(db *sql.DB, repoRoot string, subs []Submodule) (map[string]rootCount, error) {
-	ordered := make([]Submodule, len(subs))
-	copy(ordered, subs)
+func countRootRows(db *sql.DB, repoRoot string, members []MemberRepo) (map[string]rootCount, error) {
+	ordered := make([]MemberRepo, len(members))
+	copy(ordered, members)
 	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i].Path) > len(ordered[j].Path) })
 
 	counts, err := queryRootCounts(db, repoRoot, ordered, true)
@@ -674,17 +683,17 @@ func countRootRows(db *sql.DB, repoRoot string, subs []Submodule) (map[string]ro
 
 // queryRootCounts runs the single-pass attribution. withQualifiedName selects
 // whether the merge's scope prefix participates in the match.
-func queryRootCounts(db *sql.DB, repoRoot string, ordered []Submodule, withQualifiedName bool) (map[string]rootCount, error) {
+func queryRootCounts(db *sql.DB, repoRoot string, ordered []MemberRepo, withQualifiedName bool) (map[string]rootCount, error) {
 	var arms strings.Builder
 	var args []any
-	for _, sub := range ordered {
+	for _, member := range ordered {
 		if withQualifiedName {
 			arms.WriteString(" WHEN instr(qualified_name, ?) = 1 OR instr(norm_path, ?) = 1 OR instr(norm_path, ?) = 1 THEN ?")
-			args = append(args, sub.Path+scopeSeparator)
+			args = append(args, member.Path+scopeSeparator)
 		} else {
 			arms.WriteString(" WHEN instr(norm_path, ?) = 1 OR instr(norm_path, ?) = 1 THEN ?")
 		}
-		args = append(args, filepath.ToSlash(sub.AbsPath(repoRoot))+"/", sub.Path+"/", sub.Path)
+		args = append(args, filepath.ToSlash(member.AbsPath(repoRoot))+"/", member.Path+"/", member.Path)
 	}
 	selected := "file_path, replace(file_path, '\\', '/') AS norm_path"
 	if withQualifiedName {

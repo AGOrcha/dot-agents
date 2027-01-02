@@ -159,7 +159,7 @@ func TestBuildReport_IndexesSubmodulesAndReportsEveryRoot(t *testing.T) {
 		t.Errorf("plan file counts = root-only %d / total %d, want 4 / 7",
 			report.Workspace.RootOnlyFiles, report.Workspace.Files())
 	}
-	for _, want := range []string{".: 4 files", "vendor/lib: 3 files"} {
+	for _, want := range []string{". (superproject): 4 files", "vendor/lib (submodule): 3 files"} {
 		if !strings.Contains(report.Summary, want) {
 			t.Errorf("summary %q must name every root (missing %q)", report.Summary, want)
 		}
@@ -260,6 +260,86 @@ func TestBuildReport_NoCrossRepoEdges(t *testing.T) {
 	}
 }
 
+// TestBuildReport_IndexesNestedMemberRepositories is the maintainer ruling end
+// to end: a workspace assembled by CLONING its members — two plain nested
+// checkouts beside one gitlink submodule — is built root by root, each
+// member's graph merged under its own path-derived scope, and every root named
+// with the kind that found it. Before this, the two cloned members were
+// invisible to the index and the build reported success over a third of the
+// workspace.
+func TestBuildReport_IndexesNestedMemberRepositories(t *testing.T) {
+	root := nestedWorkspaceFixture(t)
+	bridge, runner := workspaceBridge(t, root)
+
+	report, err := bridge.BuildReport(BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildReport: %v", err)
+	}
+
+	wantBuilt := []string{"workspace", "workspace/members/app", "workspace/members/tools", "workspace/vendor/lib"}
+	if len(runner.built) != len(wantBuilt) {
+		t.Fatalf("built = %v, want one build per root", runner.built)
+	}
+	for i, want := range wantBuilt {
+		if !strings.HasSuffix(filepath.ToSlash(runner.built[i]), want) {
+			t.Errorf("build %d = %q, want it to end in %q", i, runner.built[i], want)
+		}
+	}
+	if report.Outcome != CRGReadinessReady {
+		t.Fatalf("outcome = %q, summary = %q", report.Outcome, report.Summary)
+	}
+	// 4 workspace-root nodes (3 index entries + Button) and 3 / 2 / 4 from the
+	// members, every one of which a root-only build would have missed.
+	if report.Merged == nil || report.Merged.Nodes != 9 || report.Merged.Edges != 3 {
+		t.Errorf("merge stats = %+v, want 9 nodes / 3 edges", report.Merged)
+	}
+	if report.Status.Nodes != 13 {
+		t.Errorf("merged node count = %d, want 13", report.Status.Nodes)
+	}
+	if report.Workspace == nil || report.Workspace.RootOnlyFiles != 3 || report.Workspace.Files() != 9 {
+		t.Fatalf("workspace plan = %+v, want root-only 3 of 9 files", report.Workspace)
+	}
+	for _, want := range []string{
+		". (superproject): 3 files", "members/app (nested-repo): 2 files",
+		"members/tools (nested-repo): 1 files", "vendor/lib (submodule): 3 files",
+	} {
+		if !strings.Contains(report.Summary, want) {
+			t.Errorf("summary %q must name every root (missing %q)", report.Summary, want)
+		}
+	}
+	assertScopedMembers(t, root, report.Status.Roots)
+}
+
+// assertScopedMembers checks the readiness breakdown names every root with its
+// kind, and that each repository's `Button` survived the merge under its own
+// scope — the collision that would otherwise fabricate cross-repository edges.
+func assertScopedMembers(t *testing.T, root string, roots []RootStatus) {
+	t.Helper()
+	want := []RootStatus{
+		{Path: ".", Kind: RootKindSuperproject},
+		{Path: "members/app", Kind: RootKindNestedRepo},
+		{Path: "members/tools", Kind: RootKindNestedRepo},
+		{Path: "vendor/lib", Kind: RootKindSubmodule},
+	}
+	if len(roots) != len(want) {
+		t.Fatalf("status roots = %+v, want one per root", roots)
+	}
+	for i, w := range want {
+		if roots[i].Path != w.Path || roots[i].Kind != w.Kind || !roots[i].Indexed {
+			t.Errorf("status root %d = %+v, want %s (%s) indexed", i, roots[i], w.Path, w.Kind)
+		}
+	}
+	db := openTestDB(t, CRGDBPath(root))
+	defer db.Close()
+	var buttons int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM nodes WHERE name = 'Button'`).Scan(&buttons); err != nil {
+		t.Fatal(err)
+	}
+	if buttons != len(want) {
+		t.Errorf("every repository's Button must survive the merge, got %d of %d", buttons, len(want))
+	}
+}
+
 // TestBuildReport_OptOutReportsSkippedSubmodule: --no-recurse-submodules is a
 // visible exclusion, and the resulting graph is reported as incomplete rather
 // than READY.
@@ -283,7 +363,7 @@ func TestBuildReport_OptOutReportsSkippedSubmodule(t *testing.T) {
 	if report.Outcome != CRGReadinessReady || !report.Status.Ready {
 		t.Errorf("outcome = %q ready = %v, want a ready graph", report.Outcome, report.Status.Ready)
 	}
-	if !strings.Contains(report.Summary, "vendor/lib: SKIPPED ("+SkipReasonExcluded+")") {
+	if !strings.Contains(report.Summary, "vendor/lib (submodule): SKIPPED ("+SkipReasonExcluded+")") {
 		t.Errorf("summary must name the excluded submodule and why: %q", report.Summary)
 	}
 	excluded := report.Status.Roots[1]
@@ -520,7 +600,7 @@ func TestCountRootRows_MatchesScopeAndPathPrefixes(t *testing.T) {
 	db := openTestDB(t, dbPath)
 	defer db.Close()
 
-	counts, err := countRootRows(db, dir, []Submodule{{Path: "vendor/lib", Initialized: true}})
+	counts, err := countRootRows(db, dir, []MemberRepo{{Path: "vendor/lib", Initialized: true}})
 	if err != nil {
 		t.Fatalf("countRootRows: %v", err)
 	}
@@ -549,7 +629,7 @@ func TestCountRootRows_NestedRootsAreExclusive(t *testing.T) {
 	db := openTestDB(t, dbPath)
 	defer db.Close()
 
-	counts, err := countRootRows(db, dir, []Submodule{
+	counts, err := countRootRows(db, dir, []MemberRepo{
 		{Path: "vendor/mid", Initialized: true},
 		{Path: "vendor/mid/deps/leaf", Initialized: true},
 	})
@@ -586,7 +666,7 @@ func TestCountRootRows_FallsBackToPathsWithoutQualifiedName(t *testing.T) {
 		}
 	}
 
-	counts, err := countRootRows(db, dir, []Submodule{{Path: "vendor/lib", Initialized: true}})
+	counts, err := countRootRows(db, dir, []MemberRepo{{Path: "vendor/lib", Initialized: true}})
 	if err != nil {
 		t.Fatalf("countRootRows: %v", err)
 	}
@@ -620,6 +700,38 @@ func TestStatus_UnindexedSubmoduleIsNamed(t *testing.T) {
 	}
 }
 
+// TestStatus_UnindexedNestedMemberIsNamed is the same honest-readiness rule
+// applied to the workspace shape the ruling is about: the members are plain
+// nested checkouts, so nothing in the index would have revealed them, and a
+// root-only graph used to report READY over a third of the code. Status now
+// names each missing member and the kind that found it.
+func TestStatus_UnindexedNestedMemberIsNamed(t *testing.T) {
+	root := nestedWorkspaceFixture(t)
+	seedGraphDB(t, CRGDBPath(root), []graphNodeRow{
+		{qualified: "main", name: "main", filePath: filepath.Join(root, "main.go")},
+	}, nil)
+
+	status, err := (&CRGBridge{RepoRoot: root}).Status()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.Ready || status.State != CRGReadinessIncomplete {
+		t.Fatalf("status = %+v, want an incomplete, not-ready graph", status)
+	}
+	for _, want := range []string{
+		"members/app (nested-repo)", "members/tools (nested-repo)", "vendor/lib (submodule)",
+	} {
+		if !strings.Contains(status.Message, want) {
+			t.Errorf("message = %q, want it to name the missing member %q", status.Message, want)
+		}
+	}
+	missing := status.Roots[1]
+	if missing.Path != "members/app" || missing.Kind != RootKindNestedRepo || missing.Indexed ||
+		missing.Note != "present in the checkout but absent from the graph" {
+		t.Errorf("root = %+v, want members/app reported as a present-but-unindexed nested repository", missing)
+	}
+}
+
 // TestCountRootRows_NoNodesTable surfaces a genuinely unreadable graph as an
 // error, which leaves readiness untouched rather than falsely downgraded.
 func TestCountRootRows_NoNodesTable(t *testing.T) {
@@ -628,7 +740,7 @@ func TestCountRootRows_NoNodesTable(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE placeholder (id INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := countRootRows(db, "/x", []Submodule{{Path: "vendor/lib"}}); err == nil {
+	if _, err := countRootRows(db, "/x", []MemberRepo{{Path: "vendor/lib"}}); err == nil {
 		t.Fatal("expected an error when the nodes table is missing")
 	}
 }

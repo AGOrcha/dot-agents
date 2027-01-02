@@ -27,10 +27,11 @@ func commandJSON(cmd *cobra.Command) bool {
 
 const warmStoreOpenErrFmt = "open warm store: %w"
 
-// noRecurseSubmodulesFlag opts a build out of indexing the repository's
-// submodules. It exists so the exclusion is a deliberate, visible choice —
-// the default indexes them, because a superproject build that quietly covered
-// the root alone is the defect this flag's absence used to be.
+// noRecurseSubmodulesFlag opts a build out of indexing the repository's member
+// repositories — gitlink submodules and plain nested checkouts alike. It
+// exists so the exclusion is a deliberate, visible choice — the default
+// indexes them, because a workspace build that quietly covered the root alone
+// is the defect this flag's absence used to be.
 const noRecurseSubmodulesFlag = "no-recurse-submodules"
 
 // incompleteGraphTitle heads every warning about a graph that is missing a
@@ -304,7 +305,7 @@ func runKGCodeStatus(deps Deps, cmd *cobra.Command, _ []string) error {
 }
 
 // warnIncompleteWorkspace reports, after an incremental update, that the graph
-// is missing a root — and that an incremental update never refreshes submodule
+// is missing a root — and that an incremental update never refreshes member
 // roots even when they are present, so the operator knows a full build is the
 // only way to pick their changes up.
 func warnIncompleteWorkspace(status *graphstore.CRGStatus) {
@@ -316,24 +317,26 @@ func warnIncompleteWorkspace(status *graphstore.CRGStatus) {
 		return
 	}
 	if len(status.Roots) > 1 {
-		ui.Info("Note: an incremental update covers the superproject only — run 'da kg build' to refresh submodule roots.")
+		ui.Info("Note: an incremental update covers the workspace root only — run 'da kg build' to refresh member repository roots.")
 	}
 }
 
 // printRootBreakdown renders the per-repository row attribution so an operator
 // can see at a glance which roots the counts above actually cover — the
-// superproject and every submodule, indexed or not.
+// workspace root and every member repository, indexed or not, each named with
+// the kind that found it.
 func printRootBreakdown(roots []graphstore.RootStatus) {
 	if len(roots) == 0 {
 		return
 	}
 	ui.Info("  Roots:")
 	for _, r := range roots {
+		label := fmt.Sprintf("%s (%s)", r.Path, r.Kind)
 		if r.Indexed {
-			ui.Info(fmt.Sprintf("    %-32s %d nodes, %d files", r.Path, r.Nodes, r.Files))
+			ui.Info(fmt.Sprintf("    %-40s %d nodes, %d files", label, r.Nodes, r.Files))
 			continue
 		}
-		ui.Info(fmt.Sprintf("    %-32s NOT INDEXED — %s", r.Path, r.Note))
+		ui.Info(fmt.Sprintf("    %-40s NOT INDEXED — %s", label, r.Note))
 	}
 }
 
