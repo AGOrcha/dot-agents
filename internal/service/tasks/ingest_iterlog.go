@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -71,18 +72,16 @@ type IterLogIngesterConfig struct {
 // (expensive, git-dependent) scoring pipeline. The default implementation is
 // a thin passthrough — the task adds no scoring logic of its own.
 type iterScorer interface {
-	Score(iterLogDir, repoDir string, n int) (scoring.Score, scoring.IterationRecord, error)
+	ScoreAll(iterLogDir, repoDir string) (bulkScores, error)
 	WriteSidecar(iterLogDir string, s scoring.Score, rec scoring.IterationRecord) (string, error)
 }
 
-// packageScorer delegates to internal/scoring: ScoreIteration is the same
-// entrypoint the workflow close-task command uses, and
+// packageScorer delegates to internal/scoring. It scores the whole log at
+// once, as the rescorer does: an iteration's commit window depends on its
+// neighbours, so scoring.ScoreIteration runs the same full computation for
+// every single iteration, which made a long backlog outlast the pass timeout.
 // WriteIterationScoreWithRecord persists the augmented sidecar shape.
-type packageScorer struct{}
-
-func (packageScorer) Score(iterLogDir, repoDir string, n int) (scoring.Score, scoring.IterationRecord, error) {
-	return scoring.ScoreIteration(iterLogDir, repoDir, n)
-}
+type packageScorer struct{ packageBulkScorer }
 
 func (packageScorer) WriteSidecar(iterLogDir string, s scoring.Score, rec scoring.IterationRecord) (string, error) {
 	return scoring.WriteIterationScoreWithRecord(iterLogDir, s, rec)
@@ -119,7 +118,8 @@ func newIterLogIngester(cfg IterLogIngesterConfig, sc iterScorer) (*iterLogInges
 // fire, ingests every new or modified iter-N.yaml: score via internal/
 // scoring, write the score sidecar, persist the watermark, then publish
 // IterationScored on the bus. The watermark is persisted before the publish
-// so the bus stays eventually consistent with disk.
+// so the bus stays eventually consistent with disk. The trigger also fires
+// once on start, to ingest iterations written while the service was down.
 func NewIterLogIngester(cfg IterLogIngesterConfig) (scheduler.Task, error) {
 	ing, err := newIterLogIngester(cfg, packageScorer{})
 	if err != nil {
@@ -129,9 +129,11 @@ func NewIterLogIngester(cfg IterLogIngesterConfig) (scheduler.Task, error) {
 	if timeout <= 0 {
 		timeout = defaultIngestTimeout
 	}
+	trigger := scheduler.FSNotify(cfg.IterLogDir)
+	trigger.FireOnStart = true
 	return scheduler.Task{
 		Name:    IterLogIngesterName,
-		Trigger: scheduler.FSNotify(cfg.IterLogDir),
+		Trigger: trigger,
 		RunFn:   ing.run,
 		Timeout: timeout,
 	}, nil
@@ -139,22 +141,43 @@ func NewIterLogIngester(cfg IterLogIngesterConfig) (scheduler.Task, error) {
 
 // run is one ingest pass: load the watermark (absent means start from
 // scratch, per D3), collect pending iterations, and ingest them in ascending
-// order. The first failure aborts the pass; the next trigger fire retries
-// from the persisted watermark, which makes the pass idempotent.
+// order. The scheduler drops ticks that arrive during a run, so the pass
+// re-scans until nothing is pending rather than leave an iteration written
+// meanwhile for the next write. The first failure aborts the pass; the next
+// trigger fire retries from the persisted watermark, which makes the pass
+// idempotent.
 func (g *iterLogIngester) run(ctx context.Context) error {
 	var wm IterLogWatermark
 	if _, err := state.Load(g.watermarkPath, &wm); err != nil {
 		return err
 	}
-	pending, err := pendingIterations(g.cfg.IterLogDir, wm)
+	for {
+		pending, err := pendingIterations(g.cfg.IterLogDir, wm)
+		if err != nil || len(pending) == 0 {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := g.ingestAll(ctx, pending, &wm); err != nil {
+			return err
+		}
+	}
+}
+
+// ingestAll scores the log once and ingests one scan's worth of iterations
+// from the result, stopping at the first failure or when ctx is done. An
+// iteration modified after the scan is found again by the next one.
+func (g *iterLogIngester) ingestAll(ctx context.Context, pending []pendingIter, wm *IterLogWatermark) error {
+	scored, err := g.scorer.ScoreAll(g.cfg.IterLogDir, g.cfg.RepoDir)
 	if err != nil {
-		return err
+		return fmt.Errorf("tasks: score iteration log: %w", err)
 	}
 	for _, p := range pending {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := g.ingest(p, &wm); err != nil {
+		if err := g.ingest(p, scored, wm); err != nil {
 			return err
 		}
 	}
@@ -220,14 +243,15 @@ func iterNumber(name string) (int, bool) {
 	return n, err == nil
 }
 
-// ingest scores one iteration, writes its sidecar, advances and persists the
+// ingest writes one iteration's score sidecar, advances and persists the
 // watermark, and only then publishes the notification — so a subscriber
 // woken by the event always finds the sidecar and watermark on disk.
-func (g *iterLogIngester) ingest(p pendingIter, wm *IterLogWatermark) error {
-	score, rec, err := g.scorer.Score(g.cfg.IterLogDir, g.cfg.RepoDir, p.n)
-	if err != nil {
-		return fmt.Errorf("tasks: score iter-%d: %w", p.n, err)
+func (g *iterLogIngester) ingest(p pendingIter, scored bulkScores, wm *IterLogWatermark) error {
+	i := slices.IndexFunc(scored.records, func(r scoring.IterationRecord) bool { return r.Iteration == p.n })
+	if i < 0 {
+		return fmt.Errorf("tasks: iter-%d is missing from the scored log", p.n)
 	}
+	score, rec := scored.scores[i], scored.records[i]
 	sidecar, err := g.scorer.WriteSidecar(g.cfg.IterLogDir, score, rec)
 	if err != nil {
 		return fmt.Errorf("tasks: write sidecar for iter-%d: %w", p.n, err)

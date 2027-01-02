@@ -207,6 +207,46 @@ func TestRunLifecycle(t *testing.T) {
 	}
 }
 
+// TestRunCatchesUpOnStart scores an iteration that was written before the
+// service started, with no further write to wake the watcher.
+func TestRunCatchesUpOnStart(t *testing.T) {
+	skipNoControlPlane(t)
+	repo := gitRepo(t)
+	iterDir := filepath.Join(repo, ".agents", "active", "iteration-log")
+	if err := os.MkdirAll(iterDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(iterDir, "iter-1.yaml"), []byte("schema_version: 1\niteration: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bus := events.NewInProcBus()
+	sub, unsubscribe, err := bus.Subscribe(events.TopicIterationScored)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer unsubscribe()
+
+	cancel, done := startRun(t, Config{
+		RepoDir:         repo,
+		ControlSocket:   sock(t),
+		HTTPAddr:        freeAddr(t),
+		RescoreInterval: time.Hour,
+		Bus:             bus,
+	})
+	select {
+	case evt := <-sub:
+		if p, ok := evt.Payload.(events.IterationScored); !ok || p.Iteration != 1 {
+			t.Errorf("event = %+v, want iteration 1 scored", evt)
+		}
+	case <-time.After(startupTimeout):
+		t.Fatal("iteration written before start was never scored")
+	}
+	cancel()
+	if err := waitRun(t, done); err != nil {
+		t.Errorf("Run = %v, want nil on clean shutdown", err)
+	}
+}
+
 // TestRunStopViaControl proves the OQ4 stop path: an authorized stop request
 // on the peer-credential-gated control socket shuts the whole runtime down
 // cleanly, without touching the parent context.

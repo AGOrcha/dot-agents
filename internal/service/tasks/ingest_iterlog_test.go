@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -19,37 +20,57 @@ import (
 	"github.com/AGOrcha/dot-agents/internal/service/state"
 )
 
-// fakeScorer records Score calls and returns canned results, so run()'s
-// watermark/ordering/publish semantics are testable without the real
-// (git-dependent) scoring pipeline.
+// fakeScorer returns canned scores for every iter-N.yaml in the log and
+// records which iterations are ingested, so run()'s watermark/ordering/publish
+// semantics are testable without the real (git-dependent) scoring pipeline.
 type fakeScorer struct {
 	mu         sync.Mutex
 	scored     []int
 	scoreErr   error
 	sidecarErr error
+	passes     int
+	// onScore, when set, runs at the start of each ScoreAll call, numbered
+	// from 1, so a test can change the log while a pass is in flight.
+	onScore func(pass int)
 }
 
-func (f *fakeScorer) Score(_, _ string, n int) (scoring.Score, scoring.IterationRecord, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *fakeScorer) ScoreAll(iterLogDir, _ string) (bulkScores, error) {
+	f.passes++
+	if f.onScore != nil {
+		f.onScore(f.passes)
+	}
 	if f.scoreErr != nil {
-		return scoring.Score{}, scoring.IterationRecord{}, f.scoreErr
+		return bulkScores{}, f.scoreErr
 	}
-	f.scored = append(f.scored, n)
-	s := scoring.Score{
-		Iteration:     n,
-		RubricVersion: scoring.RubricVersion,
-		Value:         0.8,
-		Scored:        true,
-		Band:          "strong",
+	entries, err := os.ReadDir(iterLogDir)
+	if err != nil {
+		return bulkScores{}, err
 	}
-	return s, scoring.IterationRecord{Iteration: n}, nil
+	var b bulkScores
+	for _, e := range entries {
+		n, ok := iterNumber(e.Name())
+		if !ok {
+			continue
+		}
+		b.records = append(b.records, scoring.IterationRecord{Iteration: n})
+		b.scores = append(b.scores, scoring.Score{
+			Iteration:     n,
+			RubricVersion: scoring.RubricVersion,
+			Value:         0.8,
+			Scored:        true,
+			Band:          "strong",
+		})
+	}
+	return b, nil
 }
 
 func (f *fakeScorer) WriteSidecar(iterLogDir string, s scoring.Score, _ scoring.IterationRecord) (string, error) {
 	if f.sidecarErr != nil {
 		return "", f.sidecarErr
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scored = append(f.scored, s.Iteration)
 	return filepath.Join(iterLogDir, fmt.Sprintf("iter-%d.score.yaml", s.Iteration)), nil
 }
 
@@ -191,6 +212,9 @@ func TestNewIterLogIngesterTaskShape(t *testing.T) {
 	if len(trig.Paths) != 1 || trig.Paths[0] != dir {
 		t.Errorf("Trigger paths = %v, want [%s]", trig.Paths, dir)
 	}
+	if !trig.FireOnStart {
+		t.Error("Trigger does not fire on start, so iterations written while the service was down wait for the next write")
+	}
 	if task.Timeout != defaultIngestTimeout {
 		t.Errorf("Timeout = %v, want default %v", task.Timeout, defaultIngestTimeout)
 	}
@@ -230,6 +254,9 @@ func TestRunFirstRunProcessesAllPending(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 	wantCalls(t, env.fake, 1, 2)
+	if env.fake.passes != 1 {
+		t.Errorf("log scored %d times for one backlog, want once", env.fake.passes)
+	}
 
 	first := recvScored(t, ch)
 	if first.Iteration != 1 || first.Band != "strong" || first.Score != 0.8 {
@@ -271,6 +298,49 @@ func TestRunRestartProcessesOnlyNew(t *testing.T) {
 		t.Fatalf("run after restart: %v", err)
 	}
 	wantCalls(t, env.fake, 1, 2)
+}
+
+// An iteration written while a pass is scoring is picked up by that same
+// pass: the scheduler drops the tick it causes, so nothing else would.
+func TestRunPicksUpIterationWrittenDuringPass(t *testing.T) {
+	env := newTestEnv(t)
+	env.writeIter(t, 1)
+	env.fake.onScore = func(pass int) {
+		if pass == 1 {
+			env.writeIter(t, 2)
+		}
+	}
+	if err := env.ing.run(t.Context()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	wantCalls(t, env.fake, 1, 2)
+}
+
+// An iteration deleted between the scan and scoring fails the pass without
+// advancing the watermark past it.
+func TestRunIterationVanishesDuringPass(t *testing.T) {
+	env := newTestEnv(t)
+	path := env.writeIter(t, 1)
+	env.fake.onScore = func(int) { _ = os.Remove(path) }
+	err := env.ing.run(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "iter-1 is missing") {
+		t.Errorf("run = %v, want missing-iteration error", err)
+	}
+	if _, found := env.loadWatermark(t); found {
+		t.Error("watermark persisted for an iteration that was never scored")
+	}
+}
+
+// Cancelling mid-pass stops before the next iteration is written.
+func TestRunCtxCancelledDuringPass(t *testing.T) {
+	env := newTestEnv(t)
+	env.writeIter(t, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	env.fake.onScore = func(int) { cancel() }
+	if err := env.ing.run(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("run = %v, want context.Canceled", err)
+	}
+	wantCalls(t, env.fake)
 }
 
 // A run with nothing new is a no-op: the sidecars are already current per
@@ -343,7 +413,7 @@ func TestRunScoreErrorLeavesWatermark(t *testing.T) {
 	env.writeIter(t, 1)
 	env.fake.scoreErr = errors.New("boom")
 	err := env.ing.run(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "score iter-1") {
+	if !errors.Is(err, env.fake.scoreErr) {
 		t.Errorf("run = %v, want score error", err)
 	}
 	if _, found := env.loadWatermark(t); found {
@@ -429,6 +499,9 @@ func TestRunCtxCancelled(t *testing.T) {
 	if err := env.ing.run(ctx); !errors.Is(err, context.Canceled) {
 		t.Errorf("run = %v, want context.Canceled", err)
 	}
+	if env.fake.passes != 0 {
+		t.Errorf("log scored %d times after cancellation, want 0", env.fake.passes)
+	}
 	wantCalls(t, env.fake)
 }
 
@@ -501,9 +574,9 @@ func TestIterNumber(t *testing.T) {
 	}
 }
 
-// packageScorer is a passthrough to internal/scoring: the same entrypoint
-// close-task uses, plus the augmented sidecar writer. Uses the scoring
-// fixture read-only and writes the sidecar to a temp dir.
+// packageScorer must score an iteration exactly as scoring.ScoreIteration,
+// the entrypoint close-task uses, does. Uses the scoring fixture read-only
+// and writes the sidecar to a temp dir.
 func TestPackageScorerPassthrough(t *testing.T) {
 	fixture := filepath.Join("..", "..", "scoring", "testdata", "iterlog")
 	if _, err := os.Stat(fixture); err != nil {
@@ -511,12 +584,17 @@ func TestPackageScorerPassthrough(t *testing.T) {
 	}
 	repoRoot := filepath.Join("..", "..", "..")
 	sc := packageScorer{}
-	score, rec, err := sc.Score(fixture, repoRoot, 1)
+	all, err := sc.ScoreAll(fixture, repoRoot)
 	if err != nil {
-		t.Fatalf("Score: %v", err)
+		t.Fatalf("ScoreAll: %v", err)
 	}
-	if score.Iteration != 1 || rec.Iteration != 1 {
-		t.Errorf("Score iteration = %d/%d, want 1/1", score.Iteration, rec.Iteration)
+	score, rec := all.scores[0], all.records[0]
+	wantScore, wantRec, err := scoring.ScoreIteration(fixture, repoRoot, rec.Iteration)
+	if err != nil {
+		t.Fatalf("ScoreIteration: %v", err)
+	}
+	if !reflect.DeepEqual(score, wantScore) || !reflect.DeepEqual(rec, wantRec) {
+		t.Errorf("iteration %d scored differently:\n got %+v\nwant %+v", rec.Iteration, score, wantScore)
 	}
 	dir := t.TempDir()
 	sidecar, err := sc.WriteSidecar(dir, score, rec)
